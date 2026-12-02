@@ -7333,6 +7333,75 @@
     "stars": 4
   },
   {
+    "id": "reelay",
+    "label": "Reelay",
+    "group": "Media",
+    "image": "ghcr.io/fgilde/reelay:latest",
+    "port": 8080,
+    "icon": "telegram",
+    "description": "Reelay — reads the Telegram groups and channels you subscribe to with your own account and turns direct movie links posted there into .strm files (plus a movie.nfo) in a Jellyfin library. Pick the chats with a tick, older posts are fetched on subscribe, new ones arrive live, and posts without a recognisable year wait in a review list. For legal, freely available content only: the app makes you confirm that before the first subscription. Open it with the password below, confirm the notice, then log in to Telegram with your phone number and the code Telegram sends. The Telegram API id and hash come from my.telegram.org. Point the library volume at a folder of an existing Jellyfin movie library (or add the folder to one), and set the Jellyfin URL and an API key if Reelay should trigger the library scan itself. Keep it on your LAN: the Telegram session is full access to your account.",
+    "volumes": [
+      [
+        "data",
+        "/data"
+      ],
+      [
+        "library",
+        "/library"
+      ]
+    ],
+    "params": [
+      {
+        "key": "password",
+        "env": "REELAY_PASSWORD",
+        "default": "",
+        "secret": true,
+        "hint": "Password for the Reelay web UI."
+      },
+      {
+        "key": "tg-api-id",
+        "env": "REELAY_TG_API_ID",
+        "default": "",
+        "hint": "From https://my.telegram.org → API development tools (a number)."
+      },
+      {
+        "key": "tg-api-hash",
+        "env": "REELAY_TG_API_HASH",
+        "default": "",
+        "secret": true,
+        "generate": false,
+        "hint": "From https://my.telegram.org → API development tools."
+      },
+      {
+        "key": "jellyfin-url",
+        "env": "REELAY_JELLYFIN_URL",
+        "default": "",
+        "hint": "Optional, e.g. http://jellyfin:8096 — Reelay then triggers the library scan."
+      },
+      {
+        "key": "jellyfin-key",
+        "env": "REELAY_JELLYFIN_KEY",
+        "default": "",
+        "secret": true,
+        "generate": false,
+        "hint": "Optional. Jellyfin Dashboard → API Keys."
+      }
+    ],
+    "tags": [
+      "telegram",
+      "jellyfin",
+      "strm",
+      "movies",
+      "media",
+      "self-hosted"
+    ],
+    "website": "https://github.com/fgilde/Reelay",
+    "github": "https://github.com/fgilde/Reelay",
+    "license": "MIT License (MIT)",
+    "language": "C#",
+    "logo": "/media/reelay/logo.png"
+  },
+  {
     "id": "wordpress",
     "label": "WordPress",
     "group": "CMS",

@@ -14,6 +14,7 @@ public class StorePackagingTests
     [InlineData("yuvomi", "ghcr.io/ulsklyc/yuvomi:latest", 3000, "SESSION_SECRET")]
     [InlineData("lx-family-planner", "ghcr.io/laxxx-lab/lx-family-planner:latest", 3001, "APP_SECRET")]
     [InlineData("videola", "ghcr.io/fgilde/videola:latest", 7331, "VIDEOLA_TOKEN")]
+    [InlineData("reelay", "ghcr.io/fgilde/reelay:latest", 8080, "REELAY_PASSWORD")]
     public void Secret_backed_app_presets_are_installable(string id, string image, int port, string secretEnv)
     {
         var p = Assert.Single(new CatalogService().GetPresets(), x => x.Id == id);
