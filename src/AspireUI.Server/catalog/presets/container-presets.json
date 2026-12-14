@@ -50,7 +50,7 @@
     "description": "LocalRecall — local RAG / long-term memory server (mudler, pairs with LocalAI).",
     "website": "https://github.com/mudler/LocalRecall",
     "github": "https://github.com/mudler/LocalRecall",
-    "stars": 991,
+    "stars": 992,
     "license": "MIT License (MIT)",
     "language": "Go",
     "logo": "/media/localrecall/logo.webp",
@@ -70,7 +70,7 @@
     "description": "Open WebUI — chat UI for Ollama / OpenAI-compatible backends. Point OLLAMA_BASE_URL / OPENAI_API_BASE_URL at your model resource.",
     "website": "https://openwebui.com",
     "github": "https://github.com/open-webui/open-webui",
-    "stars": 160393,
+    "stars": 161013,
     "license": "Other (NOASSERTION)",
     "language": "Svelte",
     "topics": [
@@ -173,7 +173,7 @@
     ],
     "website": "https://9router.com",
     "github": "https://github.com/decolua/9router",
-    "stars": 33222,
+    "stars": 33425,
     "license": "MIT License (MIT)",
     "language": "JavaScript",
     "topics": [
@@ -221,7 +221,7 @@
     ],
     "website": "https://ccrdesk.top",
     "github": "https://github.com/musistudio/claude-code-router",
-    "stars": 38503,
+    "stars": 38588,
     "license": "MIT License (MIT)",
     "language": "TypeScript",
     "topics": [
@@ -244,7 +244,7 @@
     "gpu": true,
     "website": "https://github.com/comfyanonymous/ComfyUI",
     "github": "https://github.com/Comfy-Org/ComfyUI",
-    "stars": 150278,
+    "stars": 151218,
     "license": "GNU General Public License v3.0 (GPL-3.0)",
     "language": "Python",
     "topics": [
@@ -274,7 +274,7 @@
     "gpu": true,
     "website": "https://github.com/vladmandic/sdnext",
     "github": "https://github.com/vladmandic/automatic",
-    "stars": 7388,
+    "stars": 7397,
     "license": "Apache License 2.0 (Apache-2.0)",
     "language": "Python",
     "topics": [
@@ -308,7 +308,7 @@
     "gpu": true,
     "website": "https://github.com/ace-step/ACE-Step",
     "github": "https://github.com/ace-step/ACE-Step",
-    "stars": 5175,
+    "stars": 5218,
     "license": "Apache License 2.0 (Apache-2.0)",
     "language": "Python",
     "logo": "/media/acestep/logo.webp",
@@ -490,7 +490,7 @@
     ],
     "website": "https://www.langflow.org",
     "github": "https://github.com/langflow-ai/langflow",
-    "stars": 157128,
+    "stars": 157256,
     "license": "MIT License (MIT)",
     "language": "Python",
     "topics": [
@@ -519,7 +519,7 @@
     "description": "Build AI Agents, Visually",
     "website": "https://flowiseai.com",
     "github": "https://github.com/FlowiseAI/Flowise",
-    "stars": 55605,
+    "stars": 55613,
     "license": "NOASSERTION",
     "language": "TypeScript",
     "topics": [
@@ -557,7 +557,7 @@
     "description": "Whisper ASR web service — speech-to-text HTTP API (openai-whisper / faster-whisper).",
     "website": "https://github.com/ahmetoner/whisper-asr-webservice",
     "github": "https://github.com/ahmetoner/whisper-asr-webservice",
-    "stars": 3373,
+    "stars": 3375,
     "license": "MIT License (MIT)",
     "language": "Python",
     "topics": [
@@ -594,7 +594,7 @@
     ],
     "website": "https://github.com/coder/code-server",
     "github": "https://github.com/coder/code-server",
-    "stars": 80039,
+    "stars": 80081,
     "license": "MIT License (MIT)",
     "language": "TypeScript",
     "topics": [
@@ -624,7 +624,7 @@
     "description": "Uptime Kuma — self-hosted uptime/status monitoring.",
     "website": "https://github.com/louislam/uptime-kuma",
     "github": "https://github.com/louislam/uptime-kuma",
-    "stars": 95277,
+    "stars": 95522,
     "license": "MIT License (MIT)",
     "language": "JavaScript",
     "topics": [
@@ -759,7 +759,7 @@
     ],
     "website": "https://docs.paperless-ngx.com",
     "github": "https://github.com/paperless-ngx/paperless-ngx",
-    "stars": 49028,
+    "stars": 49277,
     "license": "GNU General Public License v3.0 (GPL-3.0)",
     "language": "Python",
     "topics": [
@@ -800,7 +800,7 @@
     ],
     "website": "https://nextcloud.com",
     "github": "https://github.com/nextcloud/server",
-    "stars": 37743,
+    "stars": 37835,
     "license": "GNU Affero General Public License v3.0 (AGPL-3.0)",
     "logo": "/media/nextcloud/logo.webp",
     "card": "/media/nextcloud/card.webp",
@@ -849,7 +849,7 @@
     ],
     "website": "https://github.com/dani-garcia/vaultwarden",
     "github": "https://github.com/dani-garcia/vaultwarden",
-    "stars": 72208,
+    "stars": 72557,
     "license": "GNU Affero General Public License v3.0 (AGPL-3.0)",
     "language": "Rust",
     "topics": [
@@ -883,7 +883,7 @@
     ],
     "website": "https://about.gitea.com",
     "github": "https://github.com/go-gitea/gitea",
-    "stars": 59511,
+    "stars": 59620,
     "license": "MIT License (MIT)",
     "language": "Go",
     "topics": [
@@ -926,7 +926,7 @@
     "description": "Metabase — BI dashboards & ad-hoc analytics over your databases.",
     "website": "https://www.metabase.com",
     "github": "https://github.com/metabase/metabase",
-    "stars": 50819,
+    "stars": 50925,
     "license": "Other (NOASSERTION)",
     "language": "Clojure",
     "topics": [
@@ -967,7 +967,7 @@
     "description": "Jaeger backend is released as a single binary or container image (see Downloads). Despite that, it can be configured to operate in different roles, such as all-in-one, collector, query, and ingester (see Architecture). ... An explicit YAML configuration file must be provided via the`--config` command line argument (see Configuration). When running in a container, the path to the config file must be mapped into the…",
     "website": "https://www.jaegertracing.io",
     "github": "https://github.com/jaegertracing/jaeger",
-    "stars": 23490,
+    "stars": 23513,
     "license": "Apache License 2.0 (Apache-2.0)",
     "language": "Go",
     "topics": [
@@ -1029,7 +1029,7 @@
     "description": "I believe this is just a description based on the fact, that ONLYOFFICE Docs is a web-based application. Therefore it has to be “hosted” on a machine (PC) and can then also be accessed and used from other PCs via web-browser, either from outside and/or inside a network-environment, depending on the configuration of the host/network … As in comparison to ONLYOFFICE Destktop installations. ... Firstly, Desktop…",
     "website": "https://www.onlyoffice.com",
     "github": "https://github.com/ONLYOFFICE/DocumentServer",
-    "stars": 7199,
+    "stars": 7215,
     "license": "GNU Affero General Public License v3.0 (AGPL-3.0)",
     "logo": "/media/onlyoffice/logo.webp",
     "card": "/media/onlyoffice/card.webp",
@@ -1070,7 +1070,7 @@
     "description": "Lightweight selfhosted Firefox Send alternative without public upload. AWS S3 supported.",
     "website": "https://github.com/Forceu/Gokapi",
     "github": "https://github.com/Forceu/Gokapi",
-    "stars": 3049,
+    "stars": 3062,
     "license": "GNU Affero General Public License v3.0 (AGPL-3.0)",
     "language": "Go",
     "topics": [
@@ -1104,7 +1104,7 @@
     "description": "Stirling PDF is a locally hosted web application that allows you to perform various operations on PDF files. With 60+ tools, flexible deployment options, and enterprise features, it's the comprehensive PDF solution for individuals and organizations.",
     "website": "https://www.stirlingpdf.com",
     "github": "https://github.com/Stirling-Tools/Stirling-PDF",
-    "stars": 98266,
+    "stars": 98776,
     "license": "Other (NOASSERTION)",
     "language": "TypeScript",
     "topics": [
@@ -1140,7 +1140,7 @@
     "description": "A local-first personal finance app",
     "website": "https://actualbudget.org",
     "github": "https://github.com/actualbudget/actual",
-    "stars": 30738,
+    "stars": 30845,
     "license": "MIT License (MIT)",
     "language": "TypeScript",
     "topics": [
@@ -1167,7 +1167,7 @@
     "description": "IT-Tools — a big box of handy dev utilities (encoders, converters, generators…).",
     "website": "https://it-tools.tech",
     "github": "https://github.com/CorentinTh/it-tools",
-    "stars": 41446,
+    "stars": 41496,
     "logo": "/media/it-tools/logo.webp",
     "card": "/media/it-tools/card.webp",
     "screenshots": [
@@ -1204,7 +1204,7 @@
     ],
     "website": "https://ntfy.sh",
     "github": "https://github.com/binwiederhier/ntfy",
-    "stars": 35944,
+    "stars": 36087,
     "license": "Apache License 2.0 (Apache-2.0)",
     "language": "Go",
     "topics": [
@@ -1234,7 +1234,7 @@
     "description": "A free, self-hostable news aggregator…",
     "website": "https://freshrss.org",
     "github": "https://github.com/FreshRSS/FreshRSS",
-    "stars": 16731,
+    "stars": 16781,
     "license": "GNU Affero General Public License v3.0 (AGPL-3.0)",
     "language": "PHP",
     "topics": [
@@ -1330,7 +1330,7 @@
     ],
     "website": "https://immich.app",
     "github": "https://github.com/immich-app/immich",
-    "stars": 121011,
+    "stars": 121372,
     "license": "GNU Affero General Public License v3.0 (AGPL-3.0)",
     "language": "TypeScript",
     "topics": [
@@ -1369,7 +1369,7 @@
     "description": "A fancy, easy-to-use and reactive self-hosted docker compose.yaml stack-oriented manager",
     "website": "https://github.com/louislam/dockge",
     "github": "https://github.com/louislam/dockge",
-    "stars": 24974,
+    "stars": 25014,
     "license": "MIT License (MIT)",
     "language": "TypeScript",
     "topics": [
@@ -1412,7 +1412,7 @@
     ],
     "website": "https://dozzle.dev",
     "github": "https://github.com/amir20/dozzle",
-    "stars": 15095,
+    "stars": 15145,
     "license": "MIT License (MIT)",
     "language": "Go",
     "topics": [
@@ -1456,7 +1456,7 @@
     "gpu": true,
     "website": "https://jellyfin.org",
     "github": "https://github.com/jellyfin/jellyfin",
-    "stars": 60204,
+    "stars": 60487,
     "license": "GNU General Public License v2.0 (GPL-2.0)",
     "language": "C#",
     "topics": [
@@ -1552,7 +1552,7 @@
       "/media/kodi/screenshot_2.webp",
       "/media/kodi/screenshot_3.webp"
     ],
-    "stars": 195
+    "stars": 196
   },
   {
     "id": "navidrome",
@@ -1570,7 +1570,7 @@
     ],
     "website": "https://www.navidrome.org",
     "github": "https://github.com/navidrome/navidrome",
-    "stars": 25215,
+    "stars": 25342,
     "license": "GNU General Public License v3.0 (GPL-3.0)",
     "language": "Go",
     "topics": [
@@ -1617,7 +1617,7 @@
     ],
     "website": "https://www.audiobookshelf.org",
     "github": "https://github.com/advplyr/audiobookshelf",
-    "stars": 15228,
+    "stars": 15324,
     "license": "GNU General Public License v3.0 (GPL-3.0)",
     "language": "JavaScript",
     "topics": [
@@ -1664,7 +1664,7 @@
     ],
     "website": "https://www.photoprism.app",
     "github": "https://github.com/photoprism/photoprism",
-    "stars": 40517,
+    "stars": 40541,
     "license": "Other (NOASSERTION)",
     "language": "Go",
     "topics": [
@@ -1694,7 +1694,7 @@
     "description": "## Sonarr is an internet PVR for Usenet and Torrents. ... Sonarr is an internet PVR for Usenet and Torrents. ... Sonarr is supported natively on Windows. Sonarr can be installed as Windows Service or System Tray Application.",
     "website": "https://sonarr.tv",
     "github": "https://github.com/Sonarr/Sonarr",
-    "stars": 17970,
+    "stars": 18042,
     "logo": "/media/sonarr/logo.webp",
     "card": "/media/sonarr/card.webp",
     "screenshots": [
@@ -1715,7 +1715,7 @@
     "description": "Movie organizer/manager for usenet and torrent users. ... Radarr is a movie collection manager for Usenet and BitTorrent users. It can monitor multiple RSS feeds for new movies and will interface with clients and indexers to grab, sort, and rename them. It can also be configured to automatically upgrade the quality of existing files in the library when a better quality format becomes available.",
     "website": "https://radarr.video",
     "github": "https://github.com/Radarr/Radarr",
-    "stars": 14959,
+    "stars": 14997,
     "logo": "/media/radarr/logo.webp",
     "card": "/media/radarr/card.webp",
     "screenshots": [
@@ -1746,7 +1746,7 @@
     "description": "Prowlarr is an indexer manager/proxy built on the popular *arr .net/reactjs base stack to integrate with your various PVR apps, supporting management of both Torrent Trackers and Usenet Indexers. ... Prowlarr is an indexer manager/proxy built on the popular \\*arr .net/reactjs base stack to integrate with your various PVR apps. Prowlarr supports management of both Torrent Trackers and Usenet Indexers. It integrates…",
     "website": "https://prowlarr.com",
     "github": "https://github.com/Prowlarr/Prowlarr",
-    "stars": 7733,
+    "stars": 7769,
     "license": "GNU General Public License v3.0 (GPL-3.0)",
     "language": "C#",
     "topics": [
@@ -1800,7 +1800,7 @@
     ],
     "website": "https://www.qbittorrent.org",
     "github": "https://github.com/qbittorrent/qBittorrent",
-    "stars": 42272,
+    "stars": 42457,
     "license": "Other (NOASSERTION)",
     "language": "C++",
     "topics": [
@@ -1839,7 +1839,7 @@
     "website": "https://pi-hole.net",
     "urlPath": "/admin",
     "github": "https://github.com/pi-hole/pi-hole",
-    "stars": 62523,
+    "stars": 62729,
     "license": "Other (NOASSERTION)",
     "language": "Shell",
     "topics": [
@@ -1874,7 +1874,7 @@
     "hostNetwork": true,
     "website": "https://adguard.com/adguard-home/overview.html",
     "github": "https://github.com/AdguardTeam/AdGuardHome",
-    "stars": 39117,
+    "stars": 39293,
     "license": "GNU General Public License v3.0 (GPL-3.0)",
     "language": "TypeScript",
     "topics": [
@@ -1983,7 +1983,7 @@
       "/media/mynes/screenshot_3.webp",
       "/media/mynes/screenshot_4.webp"
     ],
-    "stars": 13
+    "stars": 15
   },
   {
     "id": "npm",
@@ -2005,7 +2005,7 @@
     ],
     "website": "https://nginxproxymanager.com",
     "github": "https://github.com/jc21/nginx-proxy-manager",
-    "stars": 34971,
+    "stars": 35039,
     "license": "MIT License (MIT)",
     "language": "JavaScript",
     "topics": [
@@ -2029,7 +2029,7 @@
     "hostNetwork": true,
     "website": "https://www.home-assistant.io",
     "github": "https://github.com/home-assistant/core",
-    "stars": 92796,
+    "stars": 92847,
     "license": "Apache License 2.0 (Apache-2.0)",
     "language": "Python",
     "topics": [
@@ -2060,7 +2060,7 @@
     "description": "Node-RED is a flow-based programming tool, originally developed by IBM Emerging Technology Services team and now a part of the OpenJS Foundation. ... Node-RED provides a browser-based flow editor that makes it easy to wire together flows using the wide range of nodes in the palette. Flows can be then deployed to the runtime in a single-click. ... The light-weight runtime is built on Node.js, taking full advantage…",
     "website": "https://nodered.org",
     "github": "https://github.com/node-red/node-red",
-    "stars": 23955,
+    "stars": 23974,
     "license": "Apache License 2.0 (Apache-2.0)",
     "language": "JavaScript",
     "topics": [
@@ -2109,7 +2109,7 @@
     ],
     "website": "https://vikunja.io",
     "github": "https://github.com/go-vikunja/vikunja",
-    "stars": 6280,
+    "stars": 6358,
     "license": "GNU Affero General Public License v3.0 (AGPL-3.0)",
     "language": "Go",
     "topics": [
@@ -2140,9 +2140,9 @@
     "description": "Memos — lightweight, privacy-first note/memo hub.",
     "website": "https://www.usememos.com",
     "github": "https://github.com/usememos/memos",
-    "stars": 64927,
+    "stars": 65076,
     "license": "MIT License (MIT)",
-    "language": "TypeScript",
+    "language": "Go",
     "topics": [
       "docker",
       "foss",
@@ -2177,7 +2177,7 @@
     "description": "Virtual whiteboard for sketching hand-drawn like diagrams",
     "website": "https://excalidraw.com",
     "github": "https://github.com/excalidraw/excalidraw",
-    "stars": 137022,
+    "stars": 137381,
     "license": "MIT License (MIT)",
     "language": "TypeScript",
     "topics": [
@@ -2207,7 +2207,7 @@
     "description": "draw.io is a JavaScript, client-side editor for general diagramming.",
     "website": "https://www.drawio.com",
     "github": "https://github.com/jgraph/drawio",
-    "stars": 9769,
+    "stars": 9875,
     "license": "Apache License 2.0 (Apache-2.0)",
     "language": "JavaScript",
     "topics": [
@@ -2245,7 +2245,7 @@
     ],
     "website": "https://anythingllm.com",
     "github": "https://github.com/Mintplex-Labs/anything-llm",
-    "stars": 68975,
+    "stars": 69203,
     "license": "MIT License (MIT)",
     "language": "JavaScript",
     "topics": [
@@ -2353,7 +2353,7 @@
     ],
     "website": "https://www.librechat.ai",
     "github": "https://github.com/danny-avila/LibreChat",
-    "stars": 47907,
+    "stars": 48184,
     "license": "MIT License (MIT)",
     "language": "TypeScript",
     "topics": [
@@ -2391,7 +2391,7 @@
     "description": "Search without being tracked. ... SearXNG is a free internet metasearch engine which aggregates results from up to 279 search services. Users are neither tracked nor profiled. Additionally, SearXNG can be used over Tor for online anonymity. ... Get started with SearXNG by using one of the instances listed at searx.space. If you don’t trust anyone, you can set up your own, see Installation.",
     "website": "https://docs.searxng.org",
     "github": "https://github.com/searxng/searxng",
-    "stars": 40261,
+    "stars": 40504,
     "license": "GNU Affero General Public License v3.0 (AGPL-3.0)",
     "language": "Python",
     "topics": [
@@ -2435,7 +2435,7 @@
     ],
     "website": "https://www.bazarr.media",
     "github": "https://github.com/morpheus65535/bazarr",
-    "stars": 4474,
+    "stars": 4489,
     "license": "GNU General Public License v3.0 (GPL-3.0)",
     "language": "Python",
     "topics": [
@@ -2488,7 +2488,7 @@
     ],
     "website": "https://docs.seerr.dev",
     "github": "https://github.com/seerr-team/seerr",
-    "stars": 13454,
+    "stars": 13522,
     "license": "MIT License (MIT)",
     "language": "TypeScript",
     "topics": [
@@ -2552,7 +2552,7 @@
     ],
     "website": "https://dispatcharr.tv/",
     "github": "https://github.com/Dispatcharr/Dispatcharr",
-    "stars": 4614,
+    "stars": 4644,
     "license": "GNU Affero General Public License v3.0 (AGPL-3.0)",
     "language": "Python"
   },
@@ -2572,7 +2572,7 @@
     ],
     "website": "https://github.com/Jackett/Jackett",
     "github": "https://github.com/Jackett/Jackett",
-    "stars": 16493,
+    "stars": 16508,
     "license": "GNU General Public License v2.0 (GPL-2.0)",
     "language": "C#",
     "topics": [
@@ -2646,7 +2646,7 @@
     ],
     "website": "https://komga.org",
     "github": "https://github.com/gotson/komga",
-    "stars": 6907,
+    "stars": 6925,
     "license": "MIT License (MIT)",
     "language": "Kotlin",
     "topics": [
@@ -2687,7 +2687,7 @@
     ],
     "website": "https://www.kavitareader.com",
     "github": "https://github.com/Kareadita/Kavita",
-    "stars": 12256,
+    "stars": 12294,
     "license": "GNU General Public License v3.0 (GPL-3.0)",
     "language": "C#",
     "topics": [
@@ -2738,7 +2738,7 @@
     ],
     "website": "https://github.com/janeczku/calibre-web",
     "github": "https://github.com/janeczku/calibre-web",
-    "stars": 18662,
+    "stars": 18684,
     "license": "GNU General Public License v3.0 (GPL-3.0)",
     "language": "Fluent",
     "topics": [
@@ -2776,7 +2776,7 @@
     ],
     "website": "https://filebrowser.org",
     "github": "https://github.com/filebrowser/filebrowser",
-    "stars": 35817,
+    "stars": 35805,
     "license": "Apache License 2.0 (Apache-2.0)",
     "language": "Go",
     "topics": [
@@ -2812,7 +2812,7 @@
     ],
     "website": "https://heimdall.site",
     "github": "https://github.com/linuxserver/Heimdall",
-    "stars": 9434,
+    "stars": 9443,
     "license": "MIT License (MIT)",
     "language": "PHP",
     "topics": [
@@ -2859,7 +2859,7 @@
     ],
     "website": "https://github.com/bastienwirtz/homer",
     "github": "https://github.com/bastienwirtz/homer",
-    "stars": 11785,
+    "stars": 11790,
     "license": "Apache License 2.0 (Apache-2.0)",
     "language": "Vue",
     "topics": [
@@ -2897,7 +2897,7 @@
     ],
     "website": "https://www.duplicati.com",
     "github": "https://github.com/duplicati/duplicati",
-    "stars": 15248,
+    "stars": 15328,
     "license": "NOASSERTION",
     "language": "C#",
     "topics": [
@@ -2932,7 +2932,7 @@
     ],
     "website": "https://gotify.net",
     "github": "https://github.com/gotify/server",
-    "stars": 16265,
+    "stars": 16333,
     "license": "NOASSERTION",
     "language": "Go",
     "topics": [
@@ -2974,9 +2974,9 @@
     ],
     "website": "https://grocy.info",
     "github": "https://github.com/grocy/grocy",
-    "stars": 9734,
+    "stars": 9754,
     "license": "MIT License (MIT)",
-    "language": "Blade",
+    "language": "JavaScript",
     "topics": [
       "erp",
       "food",
@@ -3012,7 +3012,7 @@
     ],
     "website": "https://libretranslate.com",
     "github": "https://github.com/uav4geo/LibreTranslate",
-    "stars": 17929,
+    "stars": 17975,
     "license": "GNU Affero General Public License v3.0 (AGPL-3.0)",
     "logo": "/media/libretranslate/logo.webp",
     "card": "/media/libretranslate/card.webp",
@@ -3040,7 +3040,7 @@
     "description": "LobeChat — polished chat UI for OpenAI/Claude/Ollama and more (enter your API keys in-app).",
     "website": "https://lobehub.com",
     "github": "https://github.com/lobehub/lobe-chat",
-    "stars": 86481,
+    "stars": 86656,
     "license": "Other (NOASSERTION)",
     "language": "TypeScript",
     "topics": [
@@ -3079,7 +3079,7 @@
     ],
     "website": "https://grafana.com",
     "github": "https://github.com/grafana/grafana",
-    "stars": 78497,
+    "stars": 78533,
     "license": "GNU Affero General Public License v3.0 (AGPL-3.0)",
     "language": "Go",
     "topics": [
@@ -3130,7 +3130,7 @@
     ],
     "website": "https://nicolargo.github.io/glances/",
     "github": "https://github.com/nicolargo/glances",
-    "stars": 34064,
+    "stars": 34110,
     "license": "NOASSERTION",
     "language": "Python",
     "topics": [
@@ -3173,7 +3173,7 @@
     ],
     "website": "https://www.portainer.io",
     "github": "https://github.com/portainer/portainer",
-    "stars": 38968,
+    "stars": 38992,
     "license": "zlib License (Zlib)",
     "language": "TypeScript",
     "topics": [
@@ -3215,7 +3215,7 @@
     ],
     "website": "https://nocodb.com",
     "github": "https://github.com/nocodb/nocodb",
-    "stars": 65697,
+    "stars": 65735,
     "license": "Other (NOASSERTION)",
     "language": "TypeScript",
     "topics": [
@@ -3258,7 +3258,7 @@
     ],
     "website": "https://mealie.io",
     "github": "https://github.com/mealie-recipes/mealie",
-    "stars": 14095,
+    "stars": 14159,
     "license": "GNU Affero General Public License v3.0 (AGPL-3.0)",
     "language": "Python",
     "topics": [
@@ -3341,7 +3341,7 @@
     ],
     "website": "https://linkding.link",
     "github": "https://github.com/sissbruecker/linkding",
-    "stars": 11498,
+    "stars": 11519,
     "license": "MIT License (MIT)",
     "language": "Python",
     "topics": [
@@ -3385,7 +3385,7 @@
     ],
     "website": "https://github.com/go-shiori/shiori",
     "github": "https://github.com/go-shiori/shiori",
-    "stars": 11886,
+    "stars": 11893,
     "license": "MIT License (MIT)",
     "logo": "/media/shiori/logo.webp",
     "card": "/media/shiori/card.webp",
@@ -3419,7 +3419,7 @@
     ],
     "website": "https://changedetection.io",
     "github": "https://github.com/dgtlmoon/changedetection.io",
-    "stars": 36260,
+    "stars": 36393,
     "license": "Apache License 2.0 (Apache-2.0)",
     "language": "Python",
     "topics": [
@@ -3462,7 +3462,7 @@
     "description": "The Cyber Swiss Army Knife - a web app for encryption, encoding, compression and data analysis",
     "website": "https://gchq.github.io/CyberChef/",
     "github": "https://github.com/gchq/CyberChef",
-    "stars": 36681,
+    "stars": 36739,
     "license": "Apache License 2.0 (Apache-2.0)",
     "language": "JavaScript",
     "topics": [
@@ -3491,7 +3491,7 @@
     "description": "🚀 A self-hostable personal dashboard built for you. Includes status-checking, widgets, themes, icon packs, a UI editor and tons more!",
     "website": "https://dashy.to",
     "github": "https://github.com/lissy93/dashy",
-    "stars": 27165,
+    "stars": 27207,
     "license": "MIT License (MIT)",
     "language": "Vue",
     "topics": [
@@ -3527,7 +3527,7 @@
     "description": ":file_folder: Universal File Storage Client",
     "website": "https://www.filestash.app",
     "github": "https://github.com/mickael-kerjean/filestash",
-    "stars": 14961,
+    "stars": 14976,
     "license": "GNU Affero General Public License v3.0 (AGPL-3.0)",
     "language": "Go",
     "topics": [
@@ -3579,7 +3579,7 @@
     ],
     "website": "https://syncthing.net",
     "github": "https://github.com/syncthing/syncthing",
-    "stars": 91393,
+    "stars": 91686,
     "license": "Mozilla Public License 2.0 (MPL-2.0)",
     "language": "Go",
     "topics": [
@@ -3616,7 +3616,7 @@
     ],
     "website": "https://github.com/ellite/Wallos",
     "github": "https://github.com/ellite/Wallos",
-    "stars": 8960,
+    "stars": 8986,
     "license": "GNU General Public License v3.0 (GPL-3.0)",
     "logo": "/media/wallos/logo.webp",
     "card": "/media/wallos/card.webp",
@@ -3645,7 +3645,7 @@
     "description": "Whoogle — private, ad-free Google search proxy (no JS, no tracking).",
     "website": "https://github.com/benbusby/whoogle-search",
     "github": "https://github.com/benbusby/whoogle-search",
-    "stars": 11547,
+    "stars": 11545,
     "license": "MIT License (MIT)",
     "language": "Python",
     "topics": [
@@ -3678,7 +3678,7 @@
     "description": "LibreSpeed — self-hosted network speed test (no Flash/Java, single container).",
     "website": "https://librespeed.org",
     "github": "https://github.com/librespeed/speedtest",
-    "stars": 15345,
+    "stars": 15373,
     "license": "GNU Lesser General Public License v3.0 (LGPL-3.0)",
     "logo": "/media/librespeed/logo.webp",
     "card": "/media/librespeed/card.webp",
@@ -3716,7 +3716,7 @@
     ],
     "website": "https://overseerr.dev",
     "github": "https://github.com/sct/overseerr",
-    "stars": 4946,
+    "stars": 4947,
     "license": "MIT License (MIT)",
     "language": "TypeScript",
     "topics": [
@@ -3753,7 +3753,7 @@
     ],
     "website": "https://tautulli.com",
     "github": "https://github.com/Tautulli/Tautulli",
-    "stars": 6654,
+    "stars": 6655,
     "license": "GNU General Public License v3.0 (GPL-3.0)",
     "language": "Python",
     "topics": [
@@ -3783,7 +3783,7 @@
     "description": "Proxy server to bypass Cloudflare protection",
     "website": "https://github.com/FlareSolverr/FlareSolverr",
     "github": "https://github.com/FlareSolverr/FlareSolverr",
-    "stars": 16419,
+    "stars": 16480,
     "license": "MIT License (MIT)",
     "language": "Python",
     "topics": [
@@ -3879,7 +3879,7 @@
     ],
     "website": "https://www.firefly-iii.org",
     "github": "https://github.com/firefly-iii/firefly-iii",
-    "stars": 25420,
+    "stars": 25483,
     "license": "GNU Affero General Public License v3.0 (AGPL-3.0)",
     "language": "PHP",
     "topics": [
@@ -3969,7 +3969,7 @@
     ],
     "website": "https://js.wiki",
     "github": "https://github.com/requarks/wiki",
-    "stars": 29452,
+    "stars": 29493,
     "license": "GNU Affero General Public License v3.0 (AGPL-3.0)",
     "language": "TypeScript",
     "topics": [
@@ -4034,7 +4034,7 @@
     "website": "https://linkwarden.app",
     "fixedPort": true,
     "github": "https://github.com/linkwarden/linkwarden",
-    "stars": 20632,
+    "stars": 20693,
     "license": "GNU Affero General Public License v3.0 (AGPL-3.0)",
     "language": "TypeScript",
     "topics": [
@@ -4134,7 +4134,7 @@
     "website": "https://www.bookstackapp.com",
     "fixedPort": true,
     "github": "https://github.com/BookStackApp/BookStack",
-    "stars": 19161,
+    "stars": 19176,
     "license": "MIT License (MIT)",
     "language": "PHP",
     "topics": [
@@ -4224,7 +4224,7 @@
     "website": "https://hedgedoc.org",
     "fixedPort": true,
     "github": "https://github.com/hedgedoc/hedgedoc",
-    "stars": 7539,
+    "stars": 7619,
     "license": "GNU Affero General Public License v3.0 (AGPL-3.0)",
     "language": "TypeScript",
     "topics": [
@@ -4320,7 +4320,7 @@
     "website": "https://ghost.org",
     "fixedPort": true,
     "github": "https://github.com/TryGhost/Ghost",
-    "stars": 55991,
+    "stars": 56033,
     "license": "MIT License (MIT)",
     "language": "TypeScript",
     "topics": [
@@ -4413,7 +4413,7 @@
     "website": "https://planka.app",
     "fixedPort": true,
     "github": "https://github.com/plankanban/planka",
-    "stars": 12742,
+    "stars": 12751,
     "license": "Other (NOASSERTION)",
     "language": "JavaScript",
     "topics": [
@@ -4496,7 +4496,7 @@
     ],
     "website": "https://emby.media",
     "github": "https://github.com/MediaBrowser/Emby",
-    "stars": 5042,
+    "stars": 5048,
     "license": "GNU General Public License v2.0 (GPL-2.0)",
     "language": "C#",
     "logo": "/media/emby/logo.webp",
@@ -4572,7 +4572,7 @@
     ],
     "website": "https://lidarr.audio",
     "github": "https://github.com/Lidarr/Lidarr",
-    "stars": 5878,
+    "stars": 5886,
     "license": "GNU General Public License v3.0 (GPL-3.0)",
     "logo": "/media/lidarr/logo.webp",
     "card": "/media/lidarr/card.webp",
@@ -4641,7 +4641,7 @@
     ],
     "website": "https://mattermost.com",
     "github": "https://github.com/mattermost/mattermost",
-    "stars": 39812,
+    "stars": 39855,
     "license": "Other (NOASSERTION)",
     "language": "TypeScript",
     "topics": [
@@ -4742,7 +4742,7 @@
     "website": "https://www.getoutline.com",
     "fixedPort": true,
     "github": "https://github.com/outline/outline",
-    "stars": 41496,
+    "stars": 41560,
     "license": "Other (NOASSERTION)",
     "language": "TypeScript",
     "topics": [
@@ -4835,7 +4835,7 @@
     ],
     "website": "https://ghostfol.io",
     "github": "https://github.com/ghostfolio/ghostfolio",
-    "stars": 9836,
+    "stars": 9865,
     "license": "GNU Affero General Public License v3.0 (AGPL-3.0)",
     "language": "TypeScript",
     "topics": [
@@ -4952,7 +4952,7 @@
     ],
     "website": "https://www.librephotos.com",
     "github": "https://github.com/LibrePhotos/librephotos",
-    "stars": 8194,
+    "stars": 8214,
     "logo": "/media/librephotos/logo.webp",
     "card": "/media/librephotos/card.webp",
     "screenshots": [
@@ -5127,7 +5127,7 @@
     "website": "https://penpot.app",
     "fixedPort": true,
     "github": "https://github.com/penpot/penpot",
-    "stars": 63238,
+    "stars": 63460,
     "license": "Mozilla Public License 2.0 (MPL-2.0)",
     "language": "Clojure",
     "topics": [
@@ -5210,7 +5210,7 @@
     ],
     "website": "https://homebridge.io",
     "github": "https://github.com/homebridge/homebridge",
-    "stars": 25576,
+    "stars": 25593,
     "license": "Apache License 2.0 (Apache-2.0)",
     "language": "TypeScript",
     "topics": [
@@ -5245,7 +5245,7 @@
     ],
     "website": "https://octoprint.org",
     "github": "https://github.com/OctoPrint/OctoPrint",
-    "stars": 9255,
+    "stars": 9260,
     "license": "GNU Affero General Public License v3.0 (AGPL-3.0)",
     "logo": "/media/octoprint/logo.webp",
     "card": "/media/octoprint/card.webp",
@@ -5278,7 +5278,7 @@
     ],
     "website": "https://esphome.io",
     "github": "https://github.com/esphome/esphome",
-    "stars": 12247,
+    "stars": 12282,
     "license": "NOASSERTION",
     "language": "C++",
     "topics": [
@@ -5329,7 +5329,7 @@
     ],
     "website": "https://frigate.video",
     "github": "https://github.com/blakeblackshear/frigate",
-    "stars": 38277,
+    "stars": 38574,
     "license": "MIT License (MIT)",
     "language": "Python",
     "topics": [
@@ -5386,7 +5386,7 @@
     ],
     "website": "https://github.com/alexta69/metube",
     "github": "https://github.com/alexta69/metube",
-    "stars": 15421,
+    "stars": 15476,
     "license": "GNU Affero General Public License v3.0 (AGPL-3.0)",
     "language": "Python",
     "topics": [
@@ -5452,7 +5452,7 @@
     ],
     "website": "https://www.influxdata.com",
     "github": "https://github.com/influxdata/influxdb",
-    "stars": 31853,
+    "stars": 31863,
     "license": "Apache License 2.0 (Apache-2.0)",
     "language": "Rust",
     "topics": [
@@ -5508,7 +5508,7 @@
     ],
     "website": "https://min.io",
     "github": "https://github.com/minio/minio",
-    "stars": 61308,
+    "stars": 61208,
     "license": "GNU Affero General Public License v3.0 (AGPL-3.0)",
     "language": "Go",
     "topics": [
@@ -5551,7 +5551,7 @@
     ],
     "website": "https://etherpad.org",
     "github": "https://github.com/ether/etherpad",
-    "stars": 18649,
+    "stars": 18666,
     "license": "Apache License 2.0 (Apache-2.0)",
     "language": "TypeScript",
     "topics": [
@@ -5602,7 +5602,7 @@
     ],
     "website": "https://jupyter.org",
     "github": "https://github.com/jupyterlab/jupyterlab",
-    "stars": 15443,
+    "stars": 15453,
     "license": "BSD 3-Clause \"New\" or \"Revised\" License (BSD-3-Clause)",
     "logo": "/media/jupyterlab/logo.webp",
     "card": "/media/jupyterlab/card.webp",
@@ -5638,7 +5638,7 @@
     ],
     "website": "https://archivebox.io",
     "github": "https://github.com/ArchiveBox/ArchiveBox",
-    "stars": 29166,
+    "stars": 29212,
     "license": "MIT License (MIT)",
     "language": "Python",
     "topics": [
@@ -5687,7 +5687,7 @@
     ],
     "website": "https://autobrr.com",
     "github": "https://github.com/autobrr/autobrr",
-    "stars": 3257,
+    "stars": 3271,
     "license": "GNU General Public License v2.0 (GPL-2.0)",
     "language": "Go",
     "topics": [
@@ -5739,7 +5739,7 @@
     ],
     "website": "https://sabre.io/baikal/",
     "github": "https://github.com/sabre-io/Baikal",
-    "stars": 3392,
+    "stars": 3398,
     "license": "GNU General Public License v3.0 (GPL-3.0)",
     "language": "PHP",
     "logo": "/media/baikal/logo.webp",
@@ -5791,7 +5791,7 @@
     ],
     "website": "https://github.com/dullage/flatnotes",
     "github": "https://github.com/dullage/flatnotes",
-    "stars": 3289,
+    "stars": 3295,
     "license": "MIT License (MIT)",
     "logo": "/media/flatnotes/logo.webp",
     "card": "/media/flatnotes/card.webp",
@@ -5851,7 +5851,7 @@
     ],
     "website": "https://myspeed.dev",
     "github": "https://github.com/gnmyt/myspeed",
-    "stars": 3067,
+    "stars": 3071,
     "license": "MIT License (MIT)",
     "logo": "/media/myspeed/logo.webp",
     "card": "/media/myspeed/card.webp",
@@ -5890,7 +5890,7 @@
     ],
     "website": "https://cosmos-cloud.io",
     "github": "https://github.com/azukaar/Cosmos-Server",
-    "stars": 6205,
+    "stars": 6211,
     "license": "NOASSERTION",
     "language": "Go",
     "topics": [
@@ -5948,7 +5948,7 @@
     ],
     "website": "https://github.com/romanz/electrs",
     "github": "https://github.com/romanz/electrs",
-    "stars": 1419,
+    "stars": 1423,
     "license": "MIT License (MIT)",
     "logo": "/media/electrs/logo.webp",
     "card": "/media/electrs/card.webp",
@@ -6027,7 +6027,7 @@
     ],
     "website": "https://github.com/lukechilds/docker-electrumx",
     "github": "https://github.com/spesmilo/electrumx",
-    "stars": 574,
+    "stars": 581,
     "license": "MIT License (MIT)",
     "language": "Python",
     "topics": [
@@ -6215,7 +6215,7 @@
     ],
     "website": "https://github.com/mempool/mempool",
     "github": "https://github.com/mempool/mempool",
-    "stars": 2901,
+    "stars": 2903,
     "license": "Other (NOASSERTION)",
     "language": "TypeScript",
     "topics": [
@@ -6266,7 +6266,7 @@
     ],
     "website": "https://lnbits.com",
     "github": "https://github.com/lnbits/lnbits",
-    "stars": 1252,
+    "stars": 1253,
     "license": "MIT License (MIT)",
     "logo": "/media/lnbits/logo.webp",
     "card": "/media/lnbits/card.webp",
@@ -6350,7 +6350,7 @@
     ],
     "website": "https://github.com/Ride-The-Lightning/RTL",
     "github": "https://github.com/saubyk/c-lightning-REST",
-    "stars": 114,
+    "stars": 115,
     "license": "MIT License (MIT)",
     "logo": "/media/rtl/logo.webp",
     "card": "/media/rtl/card.webp",
@@ -6397,7 +6397,7 @@
     ],
     "website": "https://bitcoinknots.org",
     "github": "https://github.com/bitcoinknots/bitcoin",
-    "stars": 748,
+    "stars": 751,
     "license": "MIT License (MIT)",
     "language": "C++",
     "topics": [
@@ -6548,7 +6548,7 @@
     ],
     "website": "https://github.com/foldergram/foldergram",
     "github": "https://github.com/foldergram/foldergram",
-    "stars": 635,
+    "stars": 642,
     "license": "GNU Affero General Public License v3.0 (AGPL-3.0)",
     "language": "TypeScript",
     "topics": [
@@ -6602,7 +6602,7 @@
     ],
     "website": "https://umbrel.com",
     "github": "https://github.com/getumbrel/umbrel",
-    "stars": 12678,
+    "stars": 12721,
     "license": "Other (NOASSERTION)",
     "language": "TypeScript",
     "topics": [
@@ -6660,7 +6660,7 @@
     ],
     "website": "https://nousresearch.com",
     "github": "https://github.com/NousResearch/hermes-agent",
-    "stars": 268805,
+    "stars": 271764,
     "license": "MIT License (MIT)",
     "language": "Python",
     "topics": [
@@ -6719,7 +6719,7 @@
     ],
     "website": "https://openclaw.ai",
     "github": "https://github.com/openclaw/openclaw",
-    "stars": 395747,
+    "stars": 396133,
     "license": "MIT License (MIT)",
     "language": "TypeScript",
     "topics": [
@@ -7092,7 +7092,7 @@
     ],
     "website": "https://runtipi.io",
     "github": "https://github.com/meienberger/runtipi",
-    "stars": 9759,
+    "stars": 9763,
     "license": "GNU General Public License v3.0 (GPL-3.0)",
     "logo": "/media/runtipi/logo.webp",
     "card": "/media/runtipi/card.webp",
@@ -7176,7 +7176,7 @@
     "screenshots": [
       "/media/yuvomi/screenshot_1.webp"
     ],
-    "stars": 2609,
+    "stars": 2638,
     "topics": [
       "calendar",
       "docker",
@@ -7267,7 +7267,7 @@
       "/media/lx-family-planner/screenshot_2.webp",
       "/media/lx-family-planner/screenshot_3.webp"
     ],
-    "stars": 74,
+    "stars": 75,
     "topics": [
       "android",
       "chore-tracker",
@@ -7477,7 +7477,7 @@
       "blog",
       "wordpress"
     ],
-    "stars": 21576
+    "stars": 21584
   },
   {
     "id": "joomla",
@@ -7581,7 +7581,7 @@
       "php-cms",
       "website-builder"
     ],
-    "stars": 5174
+    "stars": 5178
   },
   {
     "id": "drupal",
@@ -7646,7 +7646,7 @@
       "cms",
       "drupal"
     ],
-    "stars": 4304
+    "stars": 4303
   },
   {
     "id": "grav",
@@ -7689,7 +7689,7 @@
       "website-generation",
       "yaml"
     ],
-    "stars": 15743
+    "stars": 15746
   },
   {
     "id": "matomo",
@@ -7784,7 +7784,7 @@
     "screenshots": [
       "/media/matomo/screenshot_1.webp"
     ],
-    "stars": 22089
+    "stars": 22099
   },
   {
     "id": "kimai",
@@ -7880,7 +7880,7 @@
       "/media/kimai/screenshot_1.webp",
       "/media/kimai/screenshot_2.webp"
     ],
-    "stars": 5204
+    "stars": 5215
   },
   {
     "id": "snipe-it",
@@ -7997,7 +7997,7 @@
       "/media/snipe-it/screenshot_2.webp",
       "/media/snipe-it/screenshot_3.webp"
     ],
-    "stars": 15337
+    "stars": 15371
   },
   {
     "id": "kanboard",
@@ -8037,7 +8037,7 @@
     "screenshots": [
       "/media/kanboard/screenshot_1.webp"
     ],
-    "stars": 9999
+    "stars": 10012
   },
   {
     "id": "limesurvey",
@@ -8153,7 +8153,7 @@
       "/media/limesurvey/screenshot_2.webp",
       "/media/limesurvey/screenshot_3.webp"
     ],
-    "stars": 3812
+    "stars": 3817
   },
   {
     "id": "dolibarr",
@@ -8270,7 +8270,7 @@
     "screenshots": [
       "/media/dolibarr/screenshot_1.webp"
     ],
-    "stars": 7935
+    "stars": 7969
   },
   {
     "id": "monica",
@@ -8362,13 +8362,12 @@
       "crm",
       "family",
       "friends",
-      "hacktoberfest",
       "laravel",
       "php",
       "prm",
       "social"
     ],
-    "stars": 25943
+    "stars": 26028
   },
   {
     "id": "piwigo",
@@ -8440,7 +8439,7 @@
     "screenshots": [
       "/media/piwigo/screenshot_1.webp"
     ],
-    "stars": 3891
+    "stars": 3894
   },
   {
     "id": "wallabag",
@@ -8517,7 +8516,7 @@
     "screenshots": [
       "/media/wallabag/screenshot_1.webp"
     ],
-    "stars": 13086
+    "stars": 13092
   },
   {
     "id": "shaarli",
@@ -8595,7 +8594,7 @@
       "phpmyadmin",
       "web-app"
     ],
-    "stars": 7989
+    "stars": 7992
   },
   {
     "id": "coworkee",
@@ -8698,7 +8697,7 @@
       "https://coworkee.de/marketing/screens/analytics-dark.png",
       "https://coworkee.de/marketing/screens/onboarding-dark.png"
     ],
-    "stars": 3
+    "stars": 4
   },
   {
     "id": "havewa",
@@ -8824,7 +8823,7 @@
       "https://havewa.app/marketing/screenshots/tickets.png",
       "https://havewa.app/marketing/screenshots/calendar.png"
     ],
-    "stars": 28
+    "stars": 30
   },
   {
     "id": "webdatastudio",
@@ -8884,7 +8883,7 @@
       "/media/webdatastudio/screenshots/compare.png",
       "/media/webdatastudio/screenshots/admin.png"
     ],
-    "stars": 11
+    "stars": 12
   },
   {
     "id": "gildeconnect",
@@ -9092,7 +9091,7 @@
     "license": "GPL-3.0 / Bitwarden License",
     "language": "Shell",
     "urlPath": "/",
-    "stars": 785
+    "stars": 794
   },
   {
     "id": "passbolt",
@@ -9256,7 +9255,7 @@
     "screenshots": [
       "/media/passbolt/screenshot_1.webp"
     ],
-    "stars": 6265
+    "stars": 6274
   },
   {
     "id": "android",
@@ -9294,7 +9293,7 @@
     "requires": [
       "kvm"
     ],
-    "stars": 16260,
+    "stars": 16293,
     "topics": [
       "ai-agent",
       "android",
