@@ -263,6 +263,30 @@ public class ExternalAppBuildTests
     }
 
     [Fact]
+    public async Task Who_waits_behind_a_question_to_a_hanging_host_can_be_cancelled()
+    {
+        var docker = new FakeDocker();
+        using var asking = new ManualResetEventSlim();
+        using var answer = new ManualResetEventSlim();
+        docker.Before = _ => { asking.Set(); answer.Wait(TimeSpan.FromSeconds(60)); };
+        var target = new DeployTarget("hanging", "A host that hangs", TargetKind.Local);
+        var first = Task.Run(() => ExternalAppDisk.Problem(docker.Run, target, "axtest-", default));
+        try
+        {
+            Assert.True(asking.Wait(TimeSpan.FromSeconds(20)));
+            using var stop = new CancellationTokenSource();
+            var second = Task.Run(() => ExternalAppDisk.Problem(docker.Run, target, "axtest-", stop.Token));
+            await Task.Delay(100);
+            stop.Cancel();
+
+            Assert.Equal("The free space of the Docker host could not be read.", await second.WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.Single(docker.Runs);
+        }
+        finally { answer.Set(); }
+        Assert.Null(await first);   // and the one in front is not disturbed
+    }
+
+    [Fact]
     public void A_host_whose_space_cannot_be_read_has_none()
     {
         var docker = new FakeDocker();

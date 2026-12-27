@@ -98,11 +98,18 @@ public class ExternalAppStore
     /// A token whose value the caller of this server knows already. One that has this value stays as it is,
     /// also when an administrator revoked it. Another value goes to the token the seed made under this name,
     /// which is valid again and keeps its apps, limits, origins and target. False: an administrator's token
-    /// has the name. It is not the seed's to change, and nothing is made.
+    /// has the name. It is not the seed's to change, and nothing is made. A bad private origin is refused also when the
+    /// token is there and the list would not count: whoever wrote it has to hear of it.
     /// </summary>
     public bool SeedToken(string name, string value, ExternalAppLimits limits, IReadOnlyList<string> privateOrigins, string? targetId)
     {
         Require(!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(value), "name or token");
+        if (ExternalAppGateway.Problem(privateOrigins) is { } problem)
+        {
+            var bad = privateOrigins.Where(o => ExternalAppGateway.PrivateOrigin(o) is null).ToList();
+            // As JSON, so that it stays one line, and without a password somebody wrote into it.
+            throw new ArgumentException($"{problem} Given: {Regex.Replace(ToJson(bad.Count > 0 ? bad : privateOrigins), "//[^/@\"]*@", "//***@")}");
+        }
         lock (_writes)
         {
             if (Query("SELECT 1 FROM external_tokens WHERE hash=$h", r => r.GetInt32(0), ("$h", Hash(value.Trim()))).Count > 0) return true;

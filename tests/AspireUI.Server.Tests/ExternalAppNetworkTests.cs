@@ -1,5 +1,7 @@
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -41,7 +43,7 @@ public class ExternalAppNetworkTests
         """;
 
     /// <summary>
-    /// Apps that really run, with the real question for their health, and a TLS server they know nothing of. The
+    /// Apps that really run, with the real question for their health, and TLS servers they know nothing of. The public
     /// server's network has an address range no refused range covers, so that it can stand for a public host; the
     /// range is used on this Docker host only and goes with the test.
     /// </summary>
@@ -66,7 +68,7 @@ public class ExternalAppNetworkTests
                 Path.Combine(_root, "run"), _ => [], namePrefix: "axtest-");
         }
 
-        /// <summary>A server that says "public" over TLS on 443 and 8443, and without it on 80 and 9000.</summary>
+        /// <summary>A server that says "public" or "private" over TLS on 443 and 8443, and without it on 80 and 9000.</summary>
         public string Server(bool publicAddress, params string[] names)
         {
             var network = publicAddress ? _name + "-public" : _name + "-private";
@@ -74,7 +76,7 @@ public class ExternalAppNetworkTests
             using var key = RSA.Create(2048);
             var certificate = new CertificateRequest("CN=test", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
                 .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
-            const string config = """
+            var config = $"""
                 defaults
                   mode http
                   timeout client 30s
@@ -83,7 +85,7 @@ public class ExternalAppNetworkTests
                   bind :8443 ssl crt /tmp/c.pem
                   bind :80
                   bind :9000
-                  http-request return status 200 content-type text/plain string "public"
+                  http-request return status 200 content-type text/plain string "{(publicAddress ? "public" : "private")}"
                 """;
             Docker(["run", "--detach", "--name", network + "-server", "--label", Mine, "--network", network, .. names.SelectMany(n => new[] { "--network-alias", n }),
                 "--env", "CONFIG=" + config.ReplaceLineEndings("\n"), "--env", "PEM=" + certificate.ExportCertificatePem() + "\n" + key.ExportPkcs8PrivateKeyPem(),
@@ -141,8 +143,52 @@ public class ExternalAppNetworkTests
     }
 
     // "yes: ..." with what it wrote, or "no".
-    private static string In(string project, string command) =>
-        Docker("exec", project + "-app-1", "sh", "-c", $"if out=$({command}); then echo \"yes: $out\"; else echo no; fi 2>/dev/null");
+    private static string In(string project, string command, string service = "app") =>
+        Docker("exec", $"{project}-{service}-1", "sh", "-c", $"if out=$({command}); then echo \"yes: $out\"; else echo no; fi 2>/dev/null");
+
+    /// <summary>
+    /// What became of a connection on which <paramref name="send"/> writes and nothing else: "unreachable" when there was
+    /// none, "refused" when the other side closed it without a word, "open" when it did neither, or what came back. A
+    /// reset makes nc fail like a port that is closed, so its exit code says nothing here.
+    /// </summary>
+    private static (string What, int Seconds) Say(string project, string host, int port, string send)
+    {
+        // By a pipe with a name, so that a writer that goes on does not hold the end back.
+        var said = Docker("exec", project + "-app-1", "sh", "-c", $$"""
+            nc -z -w 4 {{host}} {{port}} 2>/dev/null || { echo "0 unreachable"; exit 0; }
+            rm -f /tmp/say; mkfifo /tmp/say
+            ({{send}}) > /tmp/say 2>/dev/null &
+            since=$(date +%s)
+            timeout 25 nc {{host}} {{port}} < /tmp/say 2>/dev/null | head -c 12 | tr -c 'A-Za-z0-9/. ' '?' > /tmp/said
+            took=$(($(date +%s) - since))
+            kill $! 2>/dev/null
+            if [ -s /tmp/said ]; then echo "$took $(cat /tmp/said)"; elif [ $took -ge 24 ]; then echo "$took open"; else echo "$took refused"; fi
+            """.ReplaceLineEndings("\n")).Split(' ', 2);
+        return (said[1], int.Parse(said[0]));
+    }
+
+    private static string Bytes(ReadOnlySpan<byte> bytes) => $"printf '{string.Concat(bytes.ToArray().Select(b => "\\" + Convert.ToString(b, 8).PadLeft(3, '0')))}'";
+
+    /// <summary>A TLS 1.2 greeting that names a host; with <paramref name="hidden"/> also one that says it hides another name (ECH, 0xfe0d).</summary>
+    internal static byte[] Greeting(string name, bool hidden = false)
+    {
+        static byte[] Sized(int digits, params byte[][] parts)
+        {
+            var all = parts.SelectMany(p => p).ToArray();
+            return [.. Enumerable.Range(1, digits).Select(i => (byte)(all.Length >> (8 * (digits - i)))), .. all];
+        }
+        List<byte[]> extensions =
+        [
+            [0, 0, .. Sized(2, Sized(2, [0], Sized(2, Encoding.ASCII.GetBytes(name))))],
+            [0, 10, .. Sized(2, Sized(2, [0, 29, 0, 23]))],                     // x25519, P-256
+            [0, 11, .. Sized(2, Sized(1, [0]))],
+            [0, 13, .. Sized(2, Sized(2, [8, 4, 4, 1, 8, 5, 5, 1]))],           // RSA
+        ];
+        // As browsers send it when they have no key for a host: outer, HKDF-SHA256 with AES-128-GCM, an id, a key and what is hidden.
+        if (hidden) extensions.Add([0xfe, 0x0d, .. Sized(2, [0, 0, 1, 0, 1, 7], Sized(2, new byte[32]), Sized(2, new byte[144]))]);
+        var hello = Sized(3, [3, 3], RandomNumberGenerator.GetBytes(32), Sized(1), Sized(2, [0xc0, 0x2f, 0xc0, 0x30]), Sized(1, [0]), Sized(2, [.. extensions]));
+        return [22, 3, 1, .. Sized(2, [1], hello)];
+    }
 
     private static string Get(string url) => $"wget -q -O - -T 15 --no-check-certificate {url} 2>/dev/null";
     private static string Connect(string address, int port) => $"nc -z -w 4 {address} {port} 2>/dev/null";
@@ -164,17 +210,32 @@ public class ExternalAppNetworkTests
         Assert.Equal("no", In(app, Get($"https://{gateway}/")));                           // a greeting without a name
         // No TLS.
         Assert.Equal("no", In(app, Get("http://declared.example.com:443/")));
-        Assert.Equal("yes: ", In(app, "printf 'hello\\n' | nc -w 14 declared.example.com 443"));   // closed without a word
+        Assert.Equal("refused", Say(app, "declared.example.com", 443, "printf 'hello\\n'; sleep 30").What);
+        // The gateway is no proxy one could ask by CONNECT, neither on the way out nor on the way in.
+        const string connect = "printf 'CONNECT declared.example.com:443 HTTP/1.1\\r\\nHost: declared.example.com:443\\r\\n\\r\\n'; sleep 30";
+        Assert.Equal("refused", Say(app, "gateway", 443, connect).What);
+        Assert.Equal("HTTP/1.1 403", Say(app, "gateway", 8080, connect).What);
+        // Who says nothing waits for the end of the delay, and then it is over.
+        var silent = Say(app, "declared.example.com", 443, "sleep 30");
+        Assert.Equal("refused", silent.What);
+        Assert.InRange(silent.Seconds, 8, 20);
         // Other ports, on the gateway and at the address itself.
         foreach (var port in new[] { 22, 53, 80, 8443, 9000 }) Assert.Equal("no", In(app, Connect("declared.example.com", port)));
         Assert.StartsWith("yes", In(app, Connect("declared.example.com", 443)));
-        foreach (var address in new[] { server, "1.1.1.1" }) Assert.Equal("no", In(app, Connect(address, 443)));
+        // Each question first where the answer is yes, in the gateway: without that a machine without internet would pass.
+        foreach (var address in new[] { server, "1.1.1.1" })
+        {
+            Assert.StartsWith("yes", In(app, Connect(address, 443), "gateway"));
+            Assert.Equal("no", In(app, Connect(address, 443)));
+        }
         // The gateway's way in is no way out, and there without its key.
         Assert.Equal("no", In(app, Get("http://gateway:8080/")));
         // Questions to outside: by docker's name server, and past it.
-        Assert.Equal("no", In(app, "getent hosts example.org"));
-        Assert.Equal("no", In(app, "timeout 10 nslookup example.org"));
-        Assert.Equal("no", In(app, "timeout 10 nslookup example.org 1.1.1.1"));
+        foreach (var question in new[] { "getent hosts example.org", "timeout 10 nslookup example.org", "timeout 10 nslookup example.org 1.1.1.1" })
+        {
+            Assert.StartsWith("yes", In(app, question, "gateway"));
+            Assert.Equal("no", In(app, question));
+        }
         Assert.Equal("no", In(app, $"timeout 10 nslookup example.org {gateway}"));
         // What works at the end as at the beginning: the refusals were none of a gateway that had died.
         Assert.Equal("yes: public", In(app, Get("https://declared.example.com/")));
@@ -190,14 +251,53 @@ public class ExternalAppNetworkTests
         var other = await stand.App("two", "https://inside.example.com");
 
         Assert.Equal("no", In(app, Get("https://inside.example.com/")));
-        Assert.Equal("yes: public", In(app, Get("https://nas.example.com/")));
-        Assert.Equal("yes: public", In(app, Get("https://nas.example.com:8443/")));
-        Assert.Equal("yes: public", In(app, Get("http://nas.example.com:9000/")));
+        Assert.Equal("yes: private", In(app, Get("https://nas.example.com/")));
+        Assert.Equal("yes: private", In(app, Get("https://nas.example.com:8443/")));
+        Assert.Equal("yes: private", In(app, Get("http://nas.example.com:9000/")));
         Assert.Equal("no", In(app, Get("https://inside.example.com:8443/")));
         // Of the token, but not in the deploy of this app.
         Assert.Equal("no", In(other, Get("https://nas.example.com/")));
         Assert.Equal("no", In(other, Connect("gateway", 9000)));
         Assert.Equal("no", In(other, Get("https://inside.example.com/")));
+    }
+
+    // The greeting is made by hand here, because no tool in the image sends one in parts or with ECH.
+    [Fact]
+    public async Task A_greeting_counts_by_the_name_that_can_be_read()
+    {
+        using var stand = new Stand();
+        stand.Server(publicAddress: true, "declared.example.com", "undeclared.example.com");
+        var app = await stand.App("one", "https://declared.example.com");
+        string Send(string name, bool hidden = false, bool inTwo = false)
+        {
+            var greeting = Greeting(name, hidden);
+            // In the middle of the name.
+            var half = greeting.AsSpan().IndexOf("example"u8);
+            return Say(app, "declared.example.com", 443, (inTwo ? $"{Bytes(greeting.AsSpan(0, half))}; sleep 2; {Bytes(greeting.AsSpan(half))}" : Bytes(greeting)) + "; sleep 30").What;
+        }
+
+        foreach (var (hidden, inTwo) in new[] { (false, false), (false, true), (true, false) })
+        {
+            Assert.DoesNotContain(Send("declared.example.com", hidden, inTwo), new[] { "refused", "unreachable", "open" });
+            Assert.Equal("refused", Send("undeclared.example.com", hidden, inTwo));
+        }
+    }
+
+    // Docker's name server answers for one network at a time, so which of the two addresses comes is its choice. Whatever
+    // it is: the private one is refused, and never is one address checked and the other one used.
+    [Fact]
+    public async Task A_name_with_a_public_and_a_private_address_never_leads_to_the_private_one()
+    {
+        using var stand = new Stand();
+        stand.Server(publicAddress: true, "both.example.com", "public.example.com");
+        stand.Server(publicAddress: false, "both.example.com", "private.example.com");
+        var app = await stand.App("one", "https://both.example.com", "https://public.example.com");
+
+        // Both servers are there for the gateway, and the way out works.
+        Assert.StartsWith("yes", In(app, Connect("private.example.com", 443), "gateway"));
+        Assert.StartsWith("yes", In(app, Connect("both.example.com", 443), "gateway"));
+        Assert.Equal("yes: public", In(app, Get("https://public.example.com/")));
+        for (var i = 0; i < 10; i++) Assert.Contains(In(app, Get("https://both.example.com/")), new[] { "yes: public", "no" });
     }
 
     [Fact]
@@ -289,5 +389,32 @@ public class ExternalAppNetworkTests
             await client.GetStream().WriteAsync(Encoding.ASCII.GetBytes(text + "\n"));
             Assert.Equal(text, reader.ReadLine());
         }
+    }
+}
+
+// Without docker: that the greeting made by hand is one, or the test with docker would be refused for the wrong reason.
+public class ExternalAppGreetingTests
+{
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_server_reads_the_name_in_it(bool hidden)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var client = new TcpClient();
+        await client.ConnectAsync((IPEndPoint)listener.LocalEndpoint);
+        using var server = await listener.AcceptTcpClientAsync();
+        await client.GetStream().WriteAsync(ExternalAppNetworkTests.Greeting("declared.example.com", hidden));
+
+        string? name = null;
+        await using var tls = new SslStream(server.GetStream());
+        await Assert.ThrowsAnyAsync<Exception>(() => tls.AuthenticateAsServerAsync((_, hello, _, _) =>
+        {
+            name = hello.ServerName;
+            throw new AuthenticationException("read");
+        }, null).WaitAsync(TimeSpan.FromSeconds(20)));
+
+        Assert.Equal("declared.example.com", name);
     }
 }

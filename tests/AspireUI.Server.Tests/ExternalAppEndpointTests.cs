@@ -13,6 +13,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Routing.Patterns;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -26,7 +27,9 @@ public class ExternalAppFactory : NoAuthTestFactory
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         base.ConfigureWebHost(builder);
-        builder.ConfigureLogging(l => l.AddProvider(new Lines(Log)).SetMinimumLevel(LogLevel.Trace));
+        // By configuration: SetMinimumLevel does nothing where appsettings.json has a default.
+        builder.ConfigureAppConfiguration(c => c.AddInMemoryCollection([new("Logging:LogLevel:Default", "Trace")]));
+        builder.ConfigureLogging(l => l.AddProvider(new Lines(Log)));
         builder.ConfigureTestServices(s =>
         {
             s.AddSingleton(_ => Docker.Probe);
@@ -468,6 +471,8 @@ public class ExternalAppEndpointTests(ExternalAppFactory f) : IClassFixture<Exte
     public async Task The_audit_names_token_and_owner_and_no_secret()
     {
         var (token, secret, client) = Caller("audited");
+        // To the last level, or the silence would prove little.
+        Assert.True(Get<ILoggerFactory>().CreateLogger("AspireUI").IsEnabled(LogLevel.Trace));
         f.Log.Clear();
         (await client.PutAsJsonAsync("/api/external/apps/app-1", App("Orders", "kim@tenant-a"))).EnsureSuccessStatusCode();
         await client.GetAsync("/api/external/apps/app-1");

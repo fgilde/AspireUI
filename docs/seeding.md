@@ -210,9 +210,14 @@ TLS stays between the app and the host: the gateway reads the name and nothing e
 
 - No plain HTTP and no other port than 443, also not to a declared host.
 - No connection to an address, and none to a name that was not declared. Such a name is not found.
-- No greeting that hides or leaves out the name (Encrypted Client Hello, or none at all).
+- No greeting without a name. With Encrypted Client Hello the gateway decides by the outer name, the only one it can read:
+  a declared one passes, any other is refused.
 - No host that has IPv6 addresses only, and no DNS questions of the app's own.
 - A connection that is silent for 10 minutes is closed.
+
+**What the gateway cannot see** is what happens inside TLS. Many sites stand behind the same servers of one provider (a
+shared CDN). Through a declared host on such a CDN an app can ask for another site there, by another `Host` header or by a
+name hidden with Encrypted Client Hello. So a declared host on a shared CDN may open more than that one site.
 
 Other apps, the Docker host at its private addresses and everything else in your network are out of reach. A Docker host
 with a public address of its own can be reached there like any other, when a declared host leads to it.
@@ -228,7 +233,8 @@ written the same way, and then on the port it names and without the check of the
 | `http://192.168.1.5:8080`, `https://192.168.1.5:8443` | At the host name `gateway`, here `http://gateway:8080`, because an address leads nowhere from inside the app. The same rule for the port |
 
 Each is a scheme, a name with a dot in it or an IPv4 address, and a port, which `https` with a name can leave out. All in
-lower case, without a path, a user or a wildcard. A token with anything else is refused, and the server's log says so.
+lower case, without a path, a user or a wildcard. An entry of the seed with anything else is refused, and the server's log
+names the origin. That holds for a token that is there already too: nothing of the entry counts then, also not a new value.
 Behind an origin with `http`, or with an address, the gateway passes on whatever the app sends to that port, not only HTTP.
 When an origin is taken from a token, apps that run keep it until they are deployed or started again.
 
@@ -253,7 +259,8 @@ which nothing moves for 10 minutes is ended.
 AspireUI does not log the addresses of these requests, because their queries can hold access tokens and sign-in codes. That
 stays so when you lower the log level for everything, with `Logging__LogLevel__Default` or for one provider with
 `Logging__Console__LogLevel__Default`. Only a level of `Information` or lower for a category that begins with `Yarp` or
-`Microsoft.AspNetCore` writes them to the log. So a lower default does not show you the messages of ASP.NET itself below
+`Microsoft.AspNetCore` writes them to the log, or one for a pattern with a `*` that covers what writes them and is longer than
+these names, such as `*HttpForwarder`. So a lower default does not show you the messages of ASP.NET itself below
 `Warning`: name its category for that, and expect the addresses. If the provider has a default of its own, name the category for
 that provider, as in `Logging__Console__LogLevel__Microsoft.AspNetCore`. With `IncludeScopes` the path appears, without the query.
 

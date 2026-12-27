@@ -541,7 +541,10 @@ public class ExternalAppProxyTests(ExternalAppKestrelFactory f) : IClassFixture<
     [InlineData("ExternalAppFactory+Lines:LogLevel:Default=Trace", false, false)]
     [InlineData("Console:LogLevel:*=Trace", false, false)]
     [InlineData("Console:LogLevel:Microsoft=Trace", false, false)]
-    [InlineData("Console:LogLevel:Default=Trace LogLevel:Default=Trace Debug:LogLevel:Default=Trace", false, false)]
+    [InlineData("LogLevel:Microsoft=Debug", false, false)]
+    [InlineData("Console:LogLevel:Default=Trace LogLevel:Default=Trace", false, false)]
+    [InlineData("LogLevel:*HttpForwarder=Information", true, false)]   // longer than "Yarp"
+    [InlineData("LogLevel:*Diagnostics=Information", false, false)]   // shorter than "Microsoft.AspNetCore"
     [InlineData("LogLevel:Yarp=Information", true, false)]
     [InlineData("LogLevel:Yarp.ReverseProxy=Information", true, false)]
     [InlineData("LogLevel:Microsoft.AspNetCore=Information", false, true)]

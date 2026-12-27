@@ -189,6 +189,36 @@ public class SeederTests
         Assert.NotNull(store.Resolve(second));
     }
 
+    // Not only when it would make the token: an operator has to hear of it, and nothing of the entry counts.
+    [Theory]
+    [InlineData("http://10.0.0.7/admin", "http://10.0.0.7/admin")]
+    [InlineData("http://10.0.0.7:81; https://10.0.0.8:81", "https://10.0.0.8:81")]   // each good, but two for one port
+    public void A_bad_origin_for_a_token_that_is_there_is_said_and_changes_nothing(string origins, string named)
+    {
+        var (store, seed) = External();
+        seed(Env(ValueA));
+        var before = store.Resolve(ValueA)!;
+        var (error, said) = (Console.Error, new StringWriter());
+        Console.SetError(TextWriter.Synchronized(said));
+        try
+        {
+            foreach (var value in new[] { ValueA, ValueB })   // the value it has, and a new one
+            {
+                said.GetStringBuilder().Clear();
+                var env = Env(value);
+                env["ASPIREUI_EXTERNAL_APPS_PRIVATE_ORIGINS"] = origins;
+                seed(env);
+
+                Assert.Contains("external apps token 'external'", said.ToString());
+                Assert.Contains(named, said.ToString());
+                Assert.DoesNotContain(value, said.ToString());
+                Assert.Equal((before.Id, before.PrivateOrigins.Count), store.Resolve(ValueA) is { } now ? (now.Id, now.PrivateOrigins.Count) : default);
+                Assert.Null(store.Resolve(ValueB));
+            }
+        }
+        finally { Console.SetError(error); }
+    }
+
     [Fact]
     public void Two_values_for_one_name_do_not_undo_a_revocation()
     {
