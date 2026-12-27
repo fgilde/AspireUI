@@ -100,7 +100,7 @@ The application sends the token in the header `X-AspireUI-Token`:
 | `GET /api/external/apps` | Its apps, with their environments and the state of their builds |
 | `GET /api/external/apps/{externalId}` | One of them |
 | `PUT /api/external/apps/{externalId}` | Creates or replaces an app: `{ "name", "owner", "labels", "keep" }`, where `keep` lists the revisions whose image stays |
-| `DELETE /api/external/apps/{externalId}` | Removes it with its images and its build cache; `204` also when it is gone already, `503` when the Docker host did not remove everything: the app is kept, delete it again later |
+| `DELETE /api/external/apps/{externalId}` | Removes it with its images and its build cache; `204` also when it is gone already, `503` when the Docker host did not remove everything: the app is kept, delete it again later. An app whose token has no Docker host any more (its target was removed) cannot be deleted and goes on counting toward `maxApps`, until an operator gives the token a target |
 | `POST /api/external/apps/{externalId}/builds/{revision}` | Builds the ZIP archive in the body (`application/zip`); `202` with the build |
 | `GET /api/external/apps/{externalId}/builds/{revision}` | State, error and log of a build; `?tail=100` for the last lines of the log only |
 
@@ -125,11 +125,12 @@ the waiting ones, and they have to be sent again.
 | Image | `imageMb` of the token (1024). The only `VOLUME` it may declare is `/data` |
 | Builder | 2 CPUs, 2 GB of memory, 2 GB of cache kept per app |
 | Waiting | 3 unfinished builds per app |
+| Free space | At least 5 GB on the disks of the Docker host where images and volumes are, asked before a build and before a deploy. With less, or when the host cannot be asked, the answer is `503` and nothing is queued |
 | Kept | The last 200 KB of a log; the images of the environments, of `keep` and of the three newest good builds |
 
 Each build gets a BuildKit container of its own, and every app has its own cache. The builder sits in an
 isolated Docker network whose only way out is a proxy, passed to the build as `HTTP_PROXY` and `HTTPS_PROXY`.
-The proxy lets through port 80, and TLS on port 443, to public addresses. It refuses private, loopback,
+The proxy lets through HTTP to port 80, and with `CONNECT` whatever is spoken on port 443, to public addresses. It refuses private, loopback,
 link-local, carrier-grade NAT and multicast addresses, IPv4 and IPv6, and also a name that resolves to one. A
 tool that ignores these variables has no network. Base images come from public registries only: the build
 does not get the registry sign-ins of the server. A `# syntax=` line may name `docker/dockerfile` and no
@@ -139,9 +140,9 @@ How far this holds: this section describes how the builder and its network are s
 hostile build in has not been verified on a Docker host yet, so do not build sources of people you do not
 trust with it for now. The builder is started as a user without root rights and not as a privileged
 container, it gets neither the Docker socket nor a folder of the host, and each step is meant to run in
-namespaces of its own, which depends on what the Docker host allows. For that the container does without Docker's seccomp and AppArmor profiles, as BuildKit requires, so a
-hole in the kernel of the host is what stands between a hostile `Dockerfile` and the host. For people you do
-not know, use a Docker host of its own as the `target` of the token. Two more limits are worth knowing: what a
+namespaces of its own, which depends on what the Docker host allows. To be able to make these namespaces the
+builder does without Docker's seccomp and AppArmor profiles, as BuildKit requires, so a hole in the kernel of
+the host is what stands between a hostile `Dockerfile` and the host. For people you do not know, use a Docker host of its own as the `target` of the token. Two more limits are worth knowing: what a
 step writes to the disk of the Docker host while it runs is limited by the time only, and a Docker host with
 a public address of its own can be reached at that address like any other.
 

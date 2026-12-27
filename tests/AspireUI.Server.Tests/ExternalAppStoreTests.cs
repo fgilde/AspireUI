@@ -47,6 +47,21 @@ public class ExternalAppStoreTests
             true, null);
 
     [Fact]
+    public void A_database_of_an_earlier_build_can_be_seeded()
+    {
+        var (first, db) = Fresh();
+        var kept = Token(first, "kept");
+        Sql(db, "ALTER TABLE external_tokens DROP COLUMN seeded");
+
+        var store = new ExternalAppStore(db, new SecretStore(db));
+
+        Assert.True(store.SeedToken("external", new string('v', 40), new(), [], null));
+        Assert.True(store.SeedToken("external", new string('w', 40), new(), [], null));   // renewed, so the mark is there
+        Assert.Equal(["external", "kept"], store.ListTokens().Select(t => t.Name).Order());
+        Assert.NotNull(store.FindToken(kept.Id));
+    }
+
+    [Fact]
     public void A_token_is_stored_as_a_hash_and_resolves_once_created()
     {
         var (store, db) = Fresh();

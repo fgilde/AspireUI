@@ -414,6 +414,52 @@ public class ExternalAppEndpointTests(ExternalAppFactory f) : IClassFixture<Exte
             await client.PutAsJsonAsync("/api/external/apps/app-1", App())));
     }
 
+    // Trying again would never help, so it is not said; the app goes on counting.
+    [Fact]
+    public async Task An_app_whose_host_is_gone_is_kept_and_an_operator_has_to_act()
+    {
+        var (token, _, client) = Caller(limits: new(MaxApps: 1), target: "removed-box");
+        var store = Get<ExternalAppStore>();
+        store.SaveApp(new(ExternalAppStore.NewAppId(), token.Id, "app-1", "Orders", "kim", new Dictionary<string, string>(), []));
+
+        var reason = await Expect(HttpStatusCode.ServiceUnavailable, "external.not_ready", await client.DeleteAsync("/api/external/apps/app-1"));
+        Assert.Contains("until an operator gives the token a Docker host", reason);
+        Assert.DoesNotContain("later", reason);
+        Assert.Single(store.ListApps(token.Id));
+
+        store.SaveToken(token with { TargetId = null });
+        Assert.Equal(HttpStatusCode.NoContent, (await client.DeleteAsync("/api/external/apps/app-1")).StatusCode);
+        (await client.PutAsJsonAsync("/api/external/apps/app-2", App())).EnsureSuccessStatusCode();
+    }
+
+    // The host fails the probe, so what comes after the delete may not make the app again.
+    [Fact]
+    public async Task A_change_that_races_a_delete_does_not_bring_the_app_back()
+    {
+        var (token, _, client) = Caller();
+        var local = Get<TargetService>().Resolve(null);
+        var good = f.Docker.Answers["version"];
+        try
+        {
+            f.Docker.Answers["version"] = new(false, "no");
+            await Get<ExternalAppProbe>().Check(local, refresh: true);
+            for (var i = 0; i < 20; i++)
+            {
+                Get<ExternalAppStore>().SaveApp(new(ExternalAppStore.NewAppId(), token.Id, "app-1", "Orders", "kim", new Dictionary<string, string>(), []));
+                var delete = client.DeleteAsync("/api/external/apps/app-1");
+                var changes = await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => client.PutAsJsonAsync("/api/external/apps/app-1", App("Changed"))));
+                Assert.Equal(HttpStatusCode.NoContent, (await delete).StatusCode);
+                Assert.All(changes, c => Assert.Contains(c.StatusCode, new[] { HttpStatusCode.OK, HttpStatusCode.ServiceUnavailable }));
+                Assert.Null(Get<ExternalAppStore>().Find(token.Id, "app-1"));
+            }
+        }
+        finally
+        {
+            f.Docker.Answers["version"] = good;
+            await Get<ExternalAppProbe>().Check(local, refresh: true);
+        }
+    }
+
     [Fact]
     public async Task The_audit_names_token_and_owner_and_no_secret()
     {

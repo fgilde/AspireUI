@@ -52,6 +52,11 @@ public static class ExternalAppEndpoints
         // Anonymous for the schemes of the users only: UseExternalAppToken lets nobody in without a token.
         // A body has a limit of its own on each route, so no handler binds it.
         var api = app.MapGroup(Prefix).AllowAnonymous();
+        api.AddEndpointFilter(async (ctx, next) =>
+        {
+            try { return await next(ctx); }
+            catch (ExternalAppRefused e) { return Error(e.Status, e.Code, e.Message); }
+        });
 
         // An unknown target is a no: TargetService would fall back to this machine.
         async Task<ExternalProbeResult> Host(HttpContext ctx) =>
@@ -108,6 +113,9 @@ public static class ExternalAppEndpoints
             if (store.Find(Token(ctx).Id, externalId) is { } found)
             {
                 NameInAudit(ctx, found);
+                if (targets.Find(Token(ctx).TargetId) is null)
+                    return Error(StatusCodes.Status503ServiceUnavailable, "external.not_ready",
+                        "This token has no Docker host any more, so nothing of the app can be removed. The app is kept until an operator gives the token a Docker host.");
                 if (!await Remove(store, builder, found))
                     return Error(StatusCodes.Status503ServiceUnavailable, "external.not_ready",
                         "The Docker host did not remove everything of this app. The app is kept; delete it again later.");
@@ -126,16 +134,21 @@ public static class ExternalAppEndpoints
             if (ctx.Request.ContentType?.Split(';')[0].Trim().Equals("application/zip", StringComparison.OrdinalIgnoreCase) != true)
                 return Invalid("The body has to be a ZIP archive, sent as application/zip.");
             var limit = token.Limits.ContextMb;
-            if (ctx.Request.ContentLength > limit * 1024L * 1024) return Invalid(ExternalAppBuilder.TooLarge(limit));
-            if (builder.IsFull(found.Id))
-                return Error(StatusCodes.Status409Conflict, "external.limit", "Other builds of this app are waiting. Try again when one has ended.");
+            if (ctx.Request.ContentLength > limit * 1024L * 1024) return Invalid(ExternalAppArchive.TooLarge(limit));
+            if (builder.IsFull(found.Id)) throw ExternalAppBuilder.Full();
             if (await Host(ctx) is { Ok: false } host)
                 return Error(StatusCodes.Status503ServiceUnavailable, "external.not_ready", host.Reason!);
+            if (await Task.Run(() => builder.SpaceProblem(token, ctx.RequestAborted)) is { } full)
+                return Error(StatusCodes.Status503ServiceUnavailable, "external.not_ready", full);
 
             if (ctx.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } size) size.MaxRequestBodySize = limit * 1024L * 1024;
             var (directory, problem) = (default(string), default(string));
             try { (directory, problem) = await builder.Receive(found, ctx.Request.Body, limit, ctx.RequestAborted); }
-            catch (BadHttpRequestException) { problem = ExternalAppBuilder.TooLarge(limit); }
+            catch (BadHttpRequestException e) when (e.StatusCode != StatusCodes.Status413PayloadTooLarge)
+            {
+                problem = "The archive did not arrive completely. Send it again.";
+            }
+            catch (BadHttpRequestException) { problem = ExternalAppArchive.TooLarge(limit); }
             if (directory is null) return Invalid(problem!);
             return builder.Enqueue(found, token, revision, directory) is { } build ? Accepted(build) : NotFound();
         });

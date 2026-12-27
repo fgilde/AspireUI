@@ -24,7 +24,15 @@ public class ExternalAppBuildTests
             ["container inspect"] = new(true, "172.30.0.2"),
             ["image inspect"] = new(true, "1000 null"),
             ["image ls"] = new(true, "id1\nid2\nid1"),
+            ["run --rm"] = new(true, Disk(100_000)),
         };
+
+        /// <summary>What df says about the images and about the volumes of a host.</summary>
+        public static string Disk(long imagesMb, long? volumesMb = null) => $"""
+            Filesystem           1024-blocks    Used Available Capacity Mounted on
+            overlay              1056762036 12345678 {imagesMb * 1024}   2% /
+            /dev/sda1            1056762036 12345678 {(volumesMb ?? imagesMb) * 1024}   2% /space
+            """;
 
         public Action<string[]> Before { get; set; } = _ => { };
 
@@ -75,6 +83,8 @@ public class ExternalAppBuildTests
             Store.SaveApp(app);
             return app;
         }
+
+        public string? Unpack(Stream zip, string directory, int maxMb) => ExternalAppArchive.Unpack(zip, directory, maxMb, Log.Enqueue);
 
         public string Upload(string dockerfile = "FROM scratch")
         {
@@ -142,7 +152,7 @@ public class ExternalAppBuildTests
         using var bench = new Bench();
         var directory = Path.Combine(bench.Root, "deep", "er", "target");
 
-        Assert.Contains(reason, bench.Builder.Unpack(Zip(("Dockerfile", "FROM scratch"), (entry, "x")), directory, 1));
+        Assert.Contains(reason, bench.Unpack(Zip(("Dockerfile", "FROM scratch"), (entry, "x")), directory, 1));
 
         var written = Directory.EnumerateFiles(bench.Root, "*", SearchOption.AllDirectories).Where(f => !f.Contains("t.db") && !f.Contains("_keys"));
         Assert.All(written, f => Assert.StartsWith(directory + Path.DirectorySeparatorChar, f));
@@ -155,8 +165,8 @@ public class ExternalAppBuildTests
         var zip = Zip(("Dockerfile", "FROM scratch"), ("a", new string('0', 700_000)), ("b", new string('0', 700_000)));
         Assert.True(zip.Length < 10_000);
 
-        Assert.Contains("larger than the 1 MB", bench.Builder.Unpack(zip, Path.Combine(bench.Root, "a"), 1));
-        Assert.Null(bench.Builder.Unpack(zip, Path.Combine(bench.Root, "b"), 2));
+        Assert.Contains("larger than the 1 MB", bench.Unpack(zip, Path.Combine(bench.Root, "a"), 1));
+        Assert.Null(bench.Unpack(zip, Path.Combine(bench.Root, "b"), 2));
     }
 
     [Fact]
@@ -169,13 +179,119 @@ public class ExternalAppBuildTests
             zip.CreateEntry("Dockerfile");
             zip.CreateEntry("etc").ExternalAttributes = unchecked((int)0xA1FF0000);
         }
-        Assert.Contains("link", bench.Builder.Unpack(link, Path.Combine(bench.Root, "a"), 1));
-        Assert.Contains("Dockerfile", bench.Builder.Unpack(Zip(("sub/Dockerfile", "x"), ("dockerfile", "x")), Path.Combine(bench.Root, "b"), 1));
-        Assert.Contains("not a ZIP", bench.Builder.Unpack(new MemoryStream(new byte[100]), Path.Combine(bench.Root, "c"), 1));
-        Assert.Contains("entries", bench.Builder.Unpack(Zip([.. Enumerable.Range(0, 10_001).Select(i => ($"f{i}", ""))]), Path.Combine(bench.Root, "d"), 1));
+        Assert.Contains("link", bench.Unpack(link, Path.Combine(bench.Root, "a"), 1));
+        Assert.Contains("Dockerfile", bench.Unpack(Zip(("sub/Dockerfile", "x"), ("dockerfile", "x")), Path.Combine(bench.Root, "b"), 1));
+        Assert.Contains("not a ZIP", bench.Unpack(new MemoryStream(new byte[100]), Path.Combine(bench.Root, "c"), 1));
+        Assert.Contains("entries", bench.Unpack(Zip([.. Enumerable.Range(0, 10_001).Select(i => ($"f{i}", ""))]), Path.Combine(bench.Root, "d"), 1));
+    }
+
+    // ZipArchive makes an object of every entry before it compares the number with the one the archive claims.
+    [Fact]
+    public void An_archive_that_lies_about_its_entries_is_refused_before_it_is_read()
+    {
+        using var bench = new Bench();
+        var zip = Zip([.. Enumerable.Range(0, 200_000).Select(i => ($"f{i}", ""))]).ToArray();
+        zip[^14] = zip[^12] = 1;   // the two numbers of entries at the end
+        zip[^13] = zip[^11] = 0;
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Contains("more than 10000 entries", bench.Unpack(new MemoryStream(zip), Path.Combine(bench.Root, "a"), 50));
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 1_000_000);
+
+        // The fields that would send it to a second directory.
+        var large = Zip(("Dockerfile", "x")).ToArray();
+        large[^12] = large[^11] = 0xFF;
+        Assert.Contains("more than 10000 entries", bench.Unpack(new MemoryStream(large), Path.Combine(bench.Root, "b"), 50));
+    }
+
+    private sealed class Failing(IOException error) : MemoryStream
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken stop = default) => throw error;
+    }
+
+    [Fact]
+    public async Task A_full_disk_is_not_the_archives_fault()
+    {
+        using var bench = new Bench();
+        var full = new IOException("There is not enough space on the disk", OperatingSystem.IsWindows() ? unchecked((int)0x80070070) : 28);
+
+        var refused = await Assert.ThrowsAsync<ExternalAppRefused>(() => bench.Builder.Receive(bench.App(), new Failing(full), 1, default));
+        Assert.Equal((503, "external.not_ready"), (refused.Status, refused.Code));
+        Assert.Contains("no space left", refused.Message);
+        // Any other one is not mistaken for it.
+        await Assert.ThrowsAsync<IOException>(() => bench.Builder.Receive(bench.App("other"), new Failing(new IOException("cut off")), 1, default));
     }
 
     // ---- what is run
+
+    [Theory]
+    [InlineData(5 * 1024, 5 * 1024, true)]
+    [InlineData(5 * 1024 - 1, 100_000, false)]
+    [InlineData(100_000, 5 * 1024 - 1, false)]
+    public async Task A_build_needs_free_space_for_images_and_for_volumes(long imagesMb, long volumesMb, bool runs)
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        bench.Docker.Answers["run --rm"] = new(true, FakeDocker.Disk(imagesMb, volumesMb));
+
+        bench.Enqueue(app, Revision('a'));
+        var build = await bench.Ended(app, Revision('a'));
+
+        Assert.Equal(runs ? "succeeded" : "failed", build.State);
+        Assert.Equal(runs, bench.Docker.Lines.Any(l => l.StartsWith("buildx build")));
+        if (!runs) Assert.Equal("The Docker host has 5119 MB of free space, and at least 5120 MB are needed.", build.Error);
+        var asked = Assert.Single(bench.Docker.Runs, r => r.Argv.Contains("df")).Argv;
+        Assert.StartsWith("axtest-space-", After(asked, "--name").Single());
+    }
+
+    [Fact]
+    public void A_host_whose_space_cannot_be_read_has_none()
+    {
+        var docker = new FakeDocker();
+        string? Problem() => ExternalAppDisk.Problem(docker.Run, new("local", "This machine", TargetKind.Local), "axtest-", default);
+        Assert.Null(Problem());
+        foreach (var answer in new DeployResult[] { new(false, FakeDocker.Disk(100_000)), new(true, ""), new(true, "Filesystem 1024-blocks Used Available Capacity Mounted on\noverlay 1 1 99999999 1% /") })
+        {
+            docker.Answers["run --rm"] = answer;
+            Assert.Equal("The free space of the Docker host could not be read.", Problem());
+        }
+    }
+
+    // Two revisions that begin alike are two images.
+    [Fact]
+    public async Task The_image_carries_the_whole_revision()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        var (one, two) = (Revision('a')[..63] + "1", Revision('a')[..63] + "2");
+        bench.Enqueue(app, one);
+        bench.Enqueue(app, two);
+
+        Assert.Equal($"axtest-{app.Id[..12]}:{one}", (await bench.Ended(app, one)).Image);
+        Assert.Equal($"axtest-{app.Id[..12]}:{two}", (await bench.Ended(app, two)).Image);
+    }
+
+    // Uploads take their time, so all of them may have passed the look before it.
+    [Fact]
+    public async Task No_more_than_three_builds_of_an_app_wait()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        using var go = new ManualResetEventSlim();
+        bench.Docker.Build = (_, _, _) => { go.Wait(TimeSpan.FromSeconds(20)); return new(true, ""); };
+
+        var refused = 0;
+        Parallel.ForEach("0123456789", c =>
+        {
+            try { bench.Enqueue(app, Revision(c)); }
+            catch (ExternalAppRefused e) when (e is { Status: 409, Code: "external.limit" }) { Interlocked.Increment(ref refused); }
+        });
+
+        Assert.Equal((7, 3), (refused, bench.Store.ListBuilds(app.Id).Count));
+        Assert.Equal(3, Directory.GetDirectories(bench.Root, "upload-*").Length);
+        go.Set();
+        await Until(() => bench.Store.ListBuilds(app.Id).All(b => b.State == "succeeded"));
+    }
 
     [Fact]
     public async Task An_uploaded_compose_file_or_apphost_is_only_a_file()
@@ -219,7 +335,7 @@ public class ExternalAppBuildTests
         Assert.Contains("--load", build);
         Assert.Contains("--provenance=false", build);
         Assert.Equal([$"aspireui.external={app.Id}"], After(build, "--label"));
-        Assert.Equal([$"axtest-{app.Id[..12]}:{Revision('a')[..16]}"], After(build, "-t"));
+        Assert.Equal([$"axtest-{app.Id[..12]}:{Revision('a')}"], After(build, "-t"));
         Assert.Equal(["HTTP_PROXY=http://172.30.0.2:3128", "HTTPS_PROXY=http://172.30.0.2:3128"], After(build, "--build-arg"));
         // No sign-in of this server, no git in the folder, no request of buildx to an address a registry names.
         Assert.StartsWith(bench.Root, env["DOCKER_CONFIG"]);
@@ -326,10 +442,11 @@ public class ExternalAppBuildTests
         bench.Docker.Answers["volume rm"] = new(false, "no");
 
         Assert.False(await bench.Builder.Remove(app));
-        go.Set();
 
-        Assert.Equal("failed", (await bench.Ended(app, Revision('a'))).State);
+        // At once, and not when the queue comes to it; what comes to it later leaves the new one alone.
+        Assert.Equal("failed", bench.Store.GetBuild(app.Id, Revision('a'))!.State);
         Assert.Equal("queued", bench.Enqueue(app, Revision('a'))!.State);
+        go.Set();
         await Until(() => bench.Store.GetBuild(app.Id, Revision('a'))!.State == "succeeded");
     }
 
@@ -410,6 +527,34 @@ public class ExternalAppBuildTests
         Assert.EndsWith("line 29999\n", log);
     }
 
+    [Fact]
+    public async Task The_log_shows_the_lines_of_the_dockerfile_and_no_name_of_ours()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        var name = "axtest-" + app.Id[..12];
+        bench.Docker.Build = (_, line, _) =>
+        {
+            foreach (var l in new[] { $"#0 building with \"{name}\" instance using remote driver", $"#9 naming to docker.io/library/{name}:abc done",
+                "Dockerfile:3", "--------------------", "   2 |     ", "   3 | >>> RUN nmp install", "--------------------",
+                "ERROR: failed to build: failed to solve: process did not complete", "Dockerfile:3 at tcp://host" }) line(l);
+            return new(false, "");
+        };
+
+        bench.Enqueue(app, Revision('a'));
+
+        Assert.Equal("""
+            #9 naming to docker.io/library/app:abc done
+            Dockerfile:3
+            --------------------
+               2 |     
+               3 | >>> RUN nmp install
+            --------------------
+            ERROR: failed to build: failed to solve: process did not complete
+
+            """.ReplaceLineEndings("\n"), (await bench.Ended(app, Revision('a'))).Log);
+    }
+
     // buildx speaks about the Docker host too, and its address is not the caller's business.
     [Fact]
     public async Task The_log_and_the_error_hold_only_what_the_build_said()
@@ -457,7 +602,7 @@ public class ExternalAppBuildTests
         bench.Enqueue(app, Revision('a'));
         var build = await bench.Ended(app, Revision('a'));
 
-        var image = $"axtest-{app.Id[..12]}:{Revision('a')[..16]}";
+        var image = $"axtest-{app.Id[..12]}:{Revision('a')}";
         Assert.Equal(reason is null ? ("succeeded", image) : ("failed", null), (build.State, build.Image));
         if (reason is not null) Assert.Contains(reason, build.Error);
         Assert.Equal(reason is not null, bench.Docker.Lines.Contains("image rm --force " + image));
@@ -482,6 +627,8 @@ public class ExternalAppBuildTests
         Assert.Equal("succeeded", bench.Store.GetBuild(app.Id, Revision('c'))!.State);
         Assert.False(Directory.Exists(left));
         await Until(() => bench.Docker.Lines.Any(l => l == $"rm --force --volumes axtest-{app.Id[..12]}-builder axtest-{app.Id[..12]}-proxy"));
+        // What the build that ran left in the cache was never measured.
+        await Until(() => bench.Docker.Lines.Contains($"volume rm --force axtest-{app.Id[..12]}-cache"));
     }
 
     [Fact]
@@ -538,7 +685,7 @@ public class ExternalAppBuildTests
 
         await Until(() => bench.Store.ListBuilds(app.Id).Count == 5);
         Assert.Equal(["0", "1", "3", "4", "5"], bench.Store.ListBuilds(app.Id).Select(b => b.Revision[..1]).Order());
-        Assert.Equal([$"image rm axtest-{app.Id[..12]}:{Revision('2')[..16]}"], bench.Docker.Lines.Where(l => l.StartsWith("image rm")));
+        Assert.Equal([$"image rm axtest-{app.Id[..12]}:{Revision('2')}"], bench.Docker.Lines.Where(l => l.StartsWith("image rm")));
     }
 
     // ---- with docker
@@ -783,6 +930,57 @@ public class ExternalAppBuildEndpointTests(ExternalAppFactory f) : IClassFixture
         await Refused("larger than the 1 MB", Revision, chunked);
         var folder = Path.Combine(f.WorkspaceDir, "_external", f.Services.GetRequiredService<ExternalAppStore>().Find(token.Id, "app-1")!.Id);
         Assert.Empty(Directory.GetFileSystemEntries(folder));
+    }
+
+    [Fact]
+    public async Task On_a_full_docker_host_nothing_is_queued()
+    {
+        var (token, client) = Caller();
+        (await client.PutAsJsonAsync("/api/external/apps/app-1", new { name = "Orders", owner = "kim" })).EnsureSuccessStatusCode();
+        var store = f.Services.GetRequiredService<ExternalAppStore>();
+        var good = f.Builds.Answers["run --rm"];
+        try
+        {
+            foreach (var answer in new DeployResult[] { new(true, ExternalAppBuildTests.FakeDocker.Disk(4000)), new(false, "Cannot connect to tcp://10.1.2.3:2376") })
+            {
+                f.Builds.Answers["run --rm"] = answer;
+                var refused = await Expect(HttpStatusCode.ServiceUnavailable, await client.PostAsync("/api/external/apps/app-1/builds/" + Revision, Zip()));
+                Assert.Equal("external.not_ready", refused.GetProperty("code").GetString());
+                Assert.Contains("free space", refused.GetProperty("message").GetString());
+                Assert.DoesNotContain("10.1.2.3", refused.GetRawText());
+            }
+            Assert.Empty(store.ListBuilds(store.Find(token.Id, "app-1")!.Id));
+        }
+        finally { f.Builds.Answers["run --rm"] = good; }
+    }
+
+    // An upload that breaks off or is too slow is not one that is too large.
+    [Theory]
+    [InlineData(400, "did not arrive completely")]
+    [InlineData(408, "did not arrive completely")]
+    [InlineData(413, "larger than the 50 MB")]
+    public async Task An_upload_that_broke_off_says_so(int status, string reason)
+    {
+        var (token, secret) = f.Services.GetRequiredService<ExternalAppStore>().CreateToken("broken", new(), [], null);
+        f.Services.GetRequiredService<ExternalAppStore>().SaveApp(new(ExternalAppStore.NewAppId(), token.Id, "app-1", "Orders", "kim", new Dictionary<string, string>(), []));
+
+        var answer = await f.Server.SendAsync(ctx =>
+        {
+            ctx.Request.Method = "POST";
+            ctx.Request.Path = "/api/external/apps/app-1/builds/" + Revision;
+            ctx.Request.Headers["X-AspireUI-Token"] = secret;
+            ctx.Request.ContentType = "application/zip";
+            ctx.Request.Body = new BrokenOff(status);
+        });
+
+        Assert.Equal(422, answer.Response.StatusCode);
+        Assert.Contains(reason, await new StreamReader(answer.Response.Body).ReadToEndAsync());
+    }
+
+    private sealed class BrokenOff(int status) : MemoryStream
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken stop = default) =>
+            throw new Microsoft.AspNetCore.Http.BadHttpRequestException("broken", status);
     }
 
     private sealed class Endless(int length) : Stream

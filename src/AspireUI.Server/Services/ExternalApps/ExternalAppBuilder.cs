@@ -42,12 +42,11 @@ public class ExternalAppBuilder
 
     private const int Megabyte = 1024 * 1024;
     private const int LogLength = 200 * 1024;
-    private const int MaxEntries = 10_000;
-    private const int MaxPath = 260;
     private const int MaxUnfinished = 3;
     private const int GoodToKeep = 3;
     private const int FailedToKeep = 10;
     private static readonly TimeSpan CommandTime = TimeSpan.FromMinutes(10);   // the first one pulls an image
+    internal static readonly TimeSpan CleanTime = TimeSpan.FromSeconds(30);   // somebody waits for a removal
 
     // `dst` decides on the address a name resolves to, and refuses a name when any of its addresses is private.
     // The time to live of an answer is longer than a build and the proxy is a new one for each: the address that
@@ -107,7 +106,8 @@ public class ExternalAppBuilder
         public string Proxy => Base + "-proxy";
         public string Network => Base + "-build";
         public string Cache => Base + "-cache";
-        public string Image(string revision) => $"{Base}:{revision[..16]}";
+        // The whole revision: two that begin alike must not overwrite each other's image.
+        public string Image(string revision) => $"{Base}:{revision}";
     }
 
     private readonly ExternalAppStore _store;
@@ -152,81 +152,20 @@ public class ExternalAppBuilder
             var buffer = new byte[81920];
             for (int read; (read = await body.ReadAsync(buffer, stop)) > 0;)
             {
-                if (zip.Length + read > (long)maxMb * Megabyte) return (null, TooLarge(maxMb));
+                if (zip.Length + read > (long)maxMb * Megabyte) return (null, ExternalAppArchive.TooLarge(maxMb));
                 await zip.WriteAsync(buffer.AsMemory(0, read), stop);
             }
             zip.Position = 0;
-            var problem = Unpack(zip, directory, maxMb);
+            var problem = ExternalAppArchive.Unpack(zip, directory, maxMb, _log);
             good = problem is null;
             return (good ? directory : null, problem);
         }
+        catch (IOException e) when (ExternalAppArchive.IsDiskFull(e))
+        {
+            _log($"external apps: an archive could not be stored: {e.Message}");
+            throw new ExternalAppRefused(StatusCodes.Status503ServiceUnavailable, "external.not_ready", "This server has no space left for the archive.");
+        }
         finally { if (!good) Discard(directory); }
-    }
-
-    /// <summary>
-    /// Unpacks into a folder that holds nothing yet. The problem, or null. Every entry becomes a plain file
-    /// made here, so there is no link that a later entry could be written through.
-    /// </summary>
-    public string? Unpack(Stream zip, string directory, int maxMb)
-    {
-        var left = (long)maxMb * Megabyte;
-        var root = Path.GetFullPath(directory);
-        try
-        {
-            using var archive = new ZipArchive(zip, ZipArchiveMode.Read, leaveOpen: true);
-            if (archive.Entries.Count > MaxEntries) return $"The archive holds more than {MaxEntries} entries.";
-            if (!archive.Entries.Any(e => e.FullName == "Dockerfile")) return "The archive needs a file named Dockerfile in its root.";
-            Directory.CreateDirectory(root);
-            var buffer = new byte[81920];
-            foreach (var entry in archive.Entries)
-            {
-                var name = entry.FullName.Replace('\\', '/');
-                if (NameProblem(name.EndsWith('/') ? name[..^1] : name) is { } problem) return problem;
-                var mode = entry.ExternalAttributes >> 16;
-                if ((mode & 0xF000) is not (0 or 0x8000 or 0x4000) || (entry.ExternalAttributes & (int)FileAttributes.ReparsePoint) != 0)
-                    return "The archive holds a link or a device. Only files and folders are taken.";
-
-                var path = Path.GetFullPath(Path.Combine(root, name));
-                if (!path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal)) return Leaves;
-                if (name.EndsWith('/')) { Directory.CreateDirectory(path); continue; }
-                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                using (var from = entry.Open())
-                using (var to = new FileStream(path, FileMode.CreateNew, FileAccess.Write))
-                    for (int read; (read = from.Read(buffer)) > 0;)
-                    {
-                        // Counted here: the size an archive says it has is only a claim.
-                        if ((left -= read) < 0) return TooLarge(maxMb);
-                        to.Write(buffer, 0, read);
-                    }
-                if (!OperatingSystem.IsWindows() && (mode & 0x49) != 0)   // a script stays one that can be run
-                    File.SetUnixFileMode(path, (UnixFileMode)0b111_101_101);
-            }
-            return null;
-        }
-        catch (InvalidDataException) { return "The body is not a ZIP archive that can be read."; }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-        {
-            _log($"external apps: an archive could not be unpacked: {e.Message}");
-            return "The archive could not be unpacked: a name is there twice, or is none for a file here.";
-        }
-    }
-
-    private const string Leaves = "The archive holds an entry that leaves its folder.";
-    public static string TooLarge(int maxMb) => $"The archive is larger than the {maxMb} MB this token allows, packed or unpacked.";
-
-    // What a name means depends on the system it is written on, so what is special on any of them is refused on all.
-    private static string? NameProblem(string name)
-    {
-        if (name.Length is 0 or > MaxPath) return $"The archive holds an entry whose name is empty or longer than {MaxPath} characters.";
-        if (name.StartsWith('/') || name.Contains(':') || name.Split('/').Contains("..")) return Leaves;
-        foreach (var part in name.Split('/'))
-        {
-            if (part is "" or "." || part.EndsWith('.') || part.EndsWith(' ') || part.Any(char.IsControl)
-                || Regex.IsMatch(part, @"\A(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(COM|LPT)[0-9¹²³])\s*(\.|\z)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
-                return "The archive holds an entry whose name is reserved or is no plain name.";
-            if (part.Equals(".git", StringComparison.OrdinalIgnoreCase)) return "The archive holds a .git folder. Leave it out.";
-        }
-        return null;
     }
 
     // ---- the queue
@@ -237,15 +176,24 @@ public class ExternalAppBuilder
         lock (_gate) return _jobs.Count(j => j.App.Id == appId) >= MaxUnfinished;
     }
 
+    public static ExternalAppRefused Full() =>
+        new(StatusCodes.Status409Conflict, "external.limit", "Other builds of this app are waiting. Try again when one has ended.");
+
+    /// <summary>Why the Docker host of a token has no room for a build, or null. Also when it cannot be asked.</summary>
+    public string? SpaceProblem(ExternalToken token, CancellationToken stop) =>
+        _targets(token.TargetId) is { } target ? ExternalAppDisk.Problem(_docker, target, _prefix, stop) : "The Docker host of this token does not exist.";
+
     /// <summary>
     /// The build of a revision: the one that is there, unless it failed, or a new one at the end of the queue.
-    /// Null when the app is gone. The folder belongs to the build from here on and is removed with it.
+    /// Null when the app is gone, and refused when too many wait. The folder belongs to the build from here on and is removed with it.
     /// </summary>
     public ExternalBuild? Enqueue(ExternalApp app, ExternalToken token, string revision, string directory)
     {
         lock (_gate)
         {
             if (_store.GetBuild(app.Id, revision) is { State: not "failed" } there) { Discard(directory); return there; }
+            // Again, and here for good: uploads that came at once all passed the first look.
+            if (IsFull(app.Id)) { Discard(directory); throw Full(); }
             var build = new ExternalBuild(app.Id, revision, "queued", "", null, null, Now(), null);
             if (!_store.SaveBuild(build)) { Discard(directory); return null; }
             var job = new Job(app, token, directory, build);
@@ -266,7 +214,13 @@ public class ExternalAppBuilder
             var cut = _store.ListBuilds(app.Id).Where(b => b.State is "queued" or "running").ToList();
             foreach (var build in cut) _store.SaveBuild(build with { State = "failed", Error = Restarted, FinishedAt = Now() });
             if (cut.Count > 0 && _targets(_store.FindToken(app.TokenId)?.TargetId) is { } target)
-                lock (_gate) Next(() => StopBuilder(target, new Names(app.Id, _prefix)));
+                lock (_gate) Next(() =>
+                {
+                    var names = new Names(app.Id, _prefix);
+                    StopBuilder(target, names);
+                    // Nobody measured what the build that ran left in its cache.
+                    if (cut.Any(b => b.State == "running")) Clean(target, names, "volume", "rm", "--force", names.Cache);
+                });
         }
         Discard(_root);
     }
@@ -283,6 +237,10 @@ public class ExternalAppBuilder
         {
             foreach (var job in _jobs.Where(j => j.App.Id == app.Id)) job.Stop.Cancel();
             running = [.. _jobs.Where(j => j.App.Id == app.Id && j.Started)];
+            // The app may stay, when its removal fails: then a revision that only waited can be sent again at once.
+            foreach (var job in _jobs.Where(j => j.App.Id == app.Id && !j.Started))
+                _store.SaveBuild(job.Build with { State = "failed", Error = Stopped, FinishedAt = Now() });
+            _jobs.RemoveAll(j => j.App.Id == app.Id && !j.Started);
         }
         foreach (var job in running) await job.Done.Task;   // it removes its containers itself, and would make new ones behind our back
         return await Task.Run(() => RemoveAll(app));
@@ -303,12 +261,7 @@ public class ExternalAppBuilder
             {
                 job.Started = !job.Stop.IsCancellationRequested;
             }
-            if (!job.Started)
-            {
-                // The app may still be there, when its removal failed: then this revision can be built again.
-                _store.SaveBuild(job.Build with { State = "failed", Error = Stopped, FinishedAt = Now() });
-                return;
-            }
+            if (!job.Started) return;   // Remove has said so already, and the revision may wait again behind this one
             job.Build = job.Build with { State = "running" };
             if (!_store.SaveBuild(job.Build)) return;
 
@@ -330,7 +283,7 @@ public class ExternalAppBuilder
             var target = _targets(job.Token.TargetId);
             var image = new Names(job.App.Id, _prefix).Image(job.Build.Revision);
             // Also after a build that was stopped: its image may have arrived just before.
-            if (error is not null && target is not null) Run(target, default, "image", "rm", "--force", image);
+            if (error is not null && target is not null) Run(target, CleanTime, default, "image", "rm", "--force", image);
             job.Build = job.Build with
             {
                 State = error is null ? "succeeded" : "failed", Error = error, Image = error is null ? image : null,
@@ -386,6 +339,7 @@ public class ExternalAppBuilder
             ["BUILDKIT_NO_CLIENT_TOKEN"] = "1",
         };
 
+        if (ExternalAppDisk.Problem(_docker, target, _prefix, stop) is { } full) return stop.IsCancellationRequested ? Stopped : full;
         StopBuilder(target, names);
         var small = false;
         try
@@ -401,7 +355,8 @@ public class ExternalAppBuilder
             var built = _docker(target, env, line =>
             {
                 if (daemon is not null) line = line.Replace(daemon, "docker-host", StringComparison.OrdinalIgnoreCase);
-                if (IsOfTheBuild(line)) { log.Add(line); return; }
+                // The start of our id is in the name of the image, which the build says too.
+                if (IsOfTheBuild(line)) { log.Add(line.Replace(names.Base, "app", StringComparison.Ordinal)); return; }
                 lock (other) { other.Enqueue(line); if (other.Count > 20) other.Dequeue(); }
             }, time.Token,
             [
@@ -426,14 +381,16 @@ public class ExternalAppBuilder
         {
             StopBuilder(target, names);
             // A cache that was not brought below its limit does not stay.
-            if (!small) Run(target, default, "volume", "rm", "--force", names.Cache);
+            if (!small) Clean(target, names, "volume", "rm", "--force", names.Cache);
         }
 
         return ImageProblem(Run(target, stop, "image", "inspect", "--format", "{{.Size}} {{json .Config.Volumes}}", image), limits.ImageMb);
     }
 
-    // buildx speaks for itself too, about the Docker host and this server; only what BuildKit says is of the build.
-    private static bool IsOfTheBuild(string line) => Regex.IsMatch(line, @"\A#\d+ ") || line.Contains("failed to solve:");
+    // buildx speaks for itself too, about the Docker host and this server ("#0" among it); only what BuildKit says
+    // is of the build: its steps, and after an error the lines of the Dockerfile it is about (solver/errdefs/source.go).
+    private static bool IsOfTheBuild(string line) =>
+        Regex.IsMatch(line, @"\A(#[1-9]\d* |Dockerfile:\d+\z|-{20}\z| *\d+ \| )") || line.Contains("failed to solve:");
 
     // Two containers in an isolated network, made anew for each build: the builder, which is only there, and the
     // proxy, which has a leg in the ordinary network too. Settings travel as values, because a file of this
@@ -481,7 +438,7 @@ public class ExternalAppBuilder
 
     private bool Clean(DeployTarget target, Names names, params string[] argv)
     {
-        var result = Run(target, default, argv);
+        var result = Run(target, CleanTime, default, argv);
         if (!result.Ok) _log($"external apps: {names.Base}: {argv[0]} left something behind: {result.Log}");
         return result.Ok;
     }
@@ -495,9 +452,8 @@ public class ExternalAppBuilder
             _log($"external apps: {names.Base}: its Docker host does not exist any more, nothing was removed there");
             return false;
         }
-        // Asked first and for a short time only: somebody waits, and a host that does not answer this removes nothing.
-        using var brief = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var images = Run(target, brief.Token, "image", "ls", "--quiet", "--filter", $"label={Label}={app.Id}");
+        // Asked first: a host that does not answer this removes nothing.
+        var images = Run(target, CleanTime, default, "image", "ls", "--quiet", "--filter", $"label={Label}={app.Id}");
         if (!images.Ok)
         {
             _log($"external apps: {names.Base}: nothing was removed: {images.Log}");
@@ -518,17 +474,19 @@ public class ExternalAppBuilder
             .Concat(builds.Where(b => b.State == "succeeded").Take(GoodToKeep).Select(b => b.Revision)).ToHashSet();
         foreach (var old in builds.Where(b => b.State == "succeeded" && !keep.Contains(b.Revision)))
         {
-            var removed = Run(target, default, "image", "rm", old.Image!);
+            var removed = Run(target, CleanTime, default, "image", "rm", old.Image!);
             if (removed.Ok || removed.Log.Contains("No such image", StringComparison.OrdinalIgnoreCase)) _store.DeleteBuild(app.Id, old.Revision);
             else _log($"external apps: {old.Image} could not be removed: {removed.Log}");
         }
         foreach (var old in builds.Where(b => b.State == "failed").Skip(FailedToKeep)) _store.DeleteBuild(app.Id, old.Revision);
     }
 
-    private DeployResult Run(DeployTarget target, CancellationToken stop, params string[] argv)
+    private DeployResult Run(DeployTarget target, CancellationToken stop, params string[] argv) => Run(target, CommandTime, stop, argv);
+
+    private DeployResult Run(DeployTarget target, TimeSpan limit, CancellationToken stop, params string[] argv)
     {
         using var time = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        time.CancelAfter(CommandTime);
+        time.CancelAfter(limit);
         return _docker(target, new Dictionary<string, string>(), null, time.Token, argv);
     }
 

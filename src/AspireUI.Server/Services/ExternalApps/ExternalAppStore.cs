@@ -36,6 +36,9 @@ public class ExternalAppStore
                 state TEXT NOT NULL, reason TEXT, host_port INTEGER NOT NULL, gateway_key_ref TEXT NOT NULL, spec TEXT NOT NULL,
                 wanted INTEGER NOT NULL, checked_at TEXT, PRIMARY KEY (app_id, name));
             """);
+        // Tables made by an earlier build have no such column yet.
+        if (Query("SELECT 1 FROM pragma_table_info('external_tokens') WHERE name='seeded'", r => r.GetInt32(0)).Count == 0)
+            Execute("ALTER TABLE external_tokens ADD COLUMN seeded INTEGER NOT NULL DEFAULT 0");
     }
 
     // ---- names. \z and not $, which would let a trailing line break through.
