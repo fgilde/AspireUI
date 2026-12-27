@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using AspireUI.Server.Models;
+using Yarp.ReverseProxy.Forwarder;
 
 namespace AspireUI.Server.Services.ExternalApps;
 
@@ -69,15 +70,17 @@ public class ExternalAppService
     // ---- what a caller may ask for
 
     /// <summary>What is wrong with a deploy, or null. The message names the field and not the value.</summary>
-    public static string? Problem(ExternalDeploy deploy)
+    /// <param name="privateOrigins">Those of the token; a deploy may name them among its hosts.</param>
+    public static string? Problem(ExternalDeploy deploy, IReadOnlyList<string> privateOrigins)
     {
         if (!ExternalAppStore.IsRevision(deploy.Revision)) return "The revision has to be 64 hexadecimal digits in lower case.";
         if (deploy.Port is < 1024 or > 65535) return "The port has to be a number from 1024 to 65535.";
         // No "//" at the start, no query and nothing that could end the address it becomes a part of.
         if (deploy.HealthPath is { } path && (path.Length > 200 || !Regex.IsMatch(path, @"\A/(?!/)[A-Za-z0-9._~!$&'()*+,;=:@%/-]*\z")))
             return "The health path has to begin with one slash and be a path of up to 200 characters, without a query.";
-        if (deploy.Hosts.Count > MaxHosts || deploy.Hosts.Any(h => ExternalAppCompose.HostOf(h) is null))
-            return $"The hosts may be {MaxHosts} at most, each like https://api.example.com: lower case, without a port, a path or an address in numbers.";
+        if (deploy.Hosts.Count > MaxHosts || ExternalAppGateway.Reach(deploy.Hosts, privateOrigins) is null)
+            return $"The hosts may be {MaxHosts} at most, each like https://api.example.com: lower case, without a port, a path or an address in numbers. "
+                + "Anything else has to be a private origin of the token.";
         if (deploy.Env.Count > MaxVariables || !deploy.Env.Keys.All(ExternalAppCompose.IsVariable))
             return $"The environment may have {MaxVariables} variables at most, with names of letters, digits and underscores. PORT and DATA_DIR are set by AspireUI.";
         if (deploy.Env.Values.Any(v => v is null || v.Length > MaxValue || v.Contains('\0')))
@@ -100,7 +103,7 @@ public class ExternalAppService
 
     private ExternalEnvironment Deploy(ExternalToken token, ExternalApp app, string environment, ExternalDeploy deploy, CancellationToken ct)
     {
-        if (Problem(deploy) is { } problem) throw Invalid(problem);
+        if (Problem(deploy, token.PrivateOrigins) is { } problem) throw Invalid(problem);
         RequireImage(app, deploy.Revision);
         if (_targets(token.TargetId) is not { } target) throw NotReady("The Docker host of this token does not exist.");
         if (ExternalAppDisk.Problem(_docker, target, _prefix, ct) is { } full) throw NotReady(full);
@@ -180,7 +183,16 @@ public class ExternalAppService
         const string failed = "It could not be started on the Docker host.";
         if (Values(row) is not { } values) return "The values of its environment cannot be read any more. Deploy it again with all of them.";
         var project = Project(app, row.Name);
-        try { WriteFile(app, row, values); }
+        var (token, key) = (_store.FindToken(app.TokenId)!, _store.Reveal(row.GatewayKeyRef));
+        if (key is null) return "The key of its gateway cannot be read any more. Remove the environment and deploy it again; its data stays.";
+        // An operator may have taken one back since the deploy.
+        if (ExternalAppGateway.Reach(row.Spec.Hosts, token.PrivateOrigins) is not { } reach)
+            return "One of its hosts is no private origin of the token any more. Deploy it again without it.";
+        try
+        {
+            WriteFile(app, row, new(_store.GetBuild(app.Id, row.Spec.Revision)?.Image ?? "none", row.Spec with { Env = values }, token.Limits, row.HostPort,
+                ExternalAppGateway.Config(row.Spec.Port, null, key, reach.Names, reach.Private), _runtime, token.PrivateOrigins));
+        }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
         {
             _log($"external apps: {project}: its compose file could not be written: {e.Message}");
@@ -203,7 +215,7 @@ public class ExternalAppService
         if (made.Ok)
             made = Compose(target, project, UpTime, stop, "--file", ComposeFile(app, row.Name), "up", "--detach", "--force-recreate", "--no-build", "--quiet-pull");
         if (made.Ok) return null;
-        _log($"external apps: {project} was not started: {Without(values.Values, made.Log)}");
+        _log($"external apps: {project} was not started: {Without(values.Values.Append(key), made.Log)}");
         return failed;
     }
 
@@ -390,11 +402,9 @@ public class ExternalAppService
     private string ComposeFile(ExternalApp app, string environment) => Path.Combine(Folder(app, environment), "compose.yaml");
 
     // Only "up" writes the file.
-    private void WriteFile(ExternalApp app, ExternalEnvironment row, IReadOnlyDictionary<string, string> values)
+    private void WriteFile(ExternalApp app, ExternalEnvironment row, ExternalComposeInput input)
     {
-        var limits = _store.FindToken(app.TokenId)!.Limits;
-        var text = ExternalAppCompose.Write(new(_store.GetBuild(app.Id, row.Spec.Revision)?.Image ?? "none", row.Spec with { Env = values },
-            limits, row.HostPort, Runtime: _runtime));
+        var text = ExternalAppCompose.Write(input);
         var folder = Directory.CreateDirectory(Folder(app, row.Name)).FullName;
         var next = Path.Combine(folder, "next.yaml");
         // Guarded while it is empty, and put in place whole.
@@ -459,29 +469,21 @@ public class ExternalAppService
 
     // ---- does it answer
 
-    // What an app answers is a stranger's: no redirect is followed, no cookie kept, no body read.
-    private static readonly HttpClient Http = new(new SocketsHttpHandler
-    {
-        AllowAutoRedirect = false, UseCookies = false, UseProxy = false, ConnectTimeout = TimeSpan.FromSeconds(3),
-        PooledConnectionLifetime = TimeSpan.Zero,
-    }) { Timeout = TimeSpan.FromSeconds(5) };
-
-    private static async Task<bool> Answers(DeployTarget target, ExternalEnvironment environment, CancellationToken stop)
-    {
-        foreach (var host in Addresses(target))
-            try
-            {
-                var address = new UriBuilder("http", host, environment.HostPort, environment.Spec.HealthPath ?? "/").Uri;
-                using var answer = await Http.GetAsync(address, HttpCompletionOption.ResponseHeadersRead, stop);
-                return IsUp((int)answer.StatusCode, environment.Spec.HealthPath);
-            }
-            catch (Exception e) when (e is HttpRequestException or OperationCanceledException) { }
-        return false;
-    }
+    private async Task<bool> Answers(DeployTarget target, ExternalEnvironment environment, CancellationToken stop) =>
+        _store.Reveal(environment.GatewayKeyRef) is { } key
+        && await ExternalAppClient.Ask(target, environment.HostPort, environment.Spec.HealthPath ?? "/", key, stop) is { } status
+        && IsUp(status, environment.Spec.HealthPath);
 
     /// <summary>
-    /// Without a path any answer of the app will do. A connection alone says nothing: it is the gateway that takes
-    /// it, and when the gateway does not reach the app it answers 502, 503 or 504 itself.
+    /// Passes a request on to the app, see <see cref="ExternalAppClient.Forward"/>. False when the app did not answer.
+    /// </summary>
+    public async Task<bool> Forward(HttpContext ctx, IHttpForwarder forwarder, ExternalApp app, ExternalEnvironment row, string path) =>
+        TargetOf(app) is { } target && _store.Reveal(row.GatewayKeyRef) is { } key
+        && await ExternalAppClient.Forward(ctx, forwarder, target, row.HostPort, path, key);
+
+    /// <summary>
+    /// Without a path any answer of the app will do but one that says that it cannot work yet. What the gateway
+    /// answers itself is no answer of the app and does not come this far.
     /// </summary>
     public static bool IsUp(int status, string? healthPath) =>
         healthPath is null ? status is not (502 or 503 or 504) : status is >= 200 and < 400;
@@ -491,9 +493,18 @@ public class ExternalAppService
     {
         if (target.Ssh is { } ssh) return [ssh.Host];
         if (target.DockerHost is { Length: > 0 } tcp && Uri.TryCreate(tcp, UriKind.Absolute, out var uri)) return [uri.Host];
+        return OwnAddresses();
+    }
+
+    /// <summary>Where the ports are that docker publishes on this machine.</summary>
+    public static IReadOnlyList<string> OwnAddresses()
+    {
         if (!File.Exists("/.dockerenv")) return ["localhost"];
-        // In a container this machine is the gateway of its network, unless it shares the network of the host.
-        return ["localhost", .. NetworkInterface.GetAllNetworkInterfaces().SelectMany(n => n.GetIPProperties().GatewayAddresses)
+        // In a container this machine is the gateway of its network. One that shares the network of the host sees
+        // docker's bridges, and its gateway is the router: no key and no request of a visitor may go there.
+        var networks = NetworkInterface.GetAllNetworkInterfaces();
+        if (networks.Any(n => n.Name == "docker0" || n.Name.StartsWith("br-", StringComparison.Ordinal))) return ["localhost"];
+        return ["localhost", .. networks.SelectMany(n => n.GetIPProperties().GatewayAddresses)
             .Select(g => g.Address).Where(a => a.AddressFamily == AddressFamily.InterNetwork && !a.Equals(IPAddress.Any)).Select(a => a.ToString())];
     }
 }

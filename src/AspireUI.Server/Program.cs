@@ -24,6 +24,7 @@ builder.Services.AddSingleton(_ => new ExternalAppStore(dbPath, new SecretStore(
 builder.Services.AddSingleton(_ => new TargetService(new TargetStore(dbPath), new SecretStore(dbPath, dataDir),
     Environment.GetEnvironmentVariable("WORKSPACE_DIR") ?? Path.Combine(dataDir, "workspace")));
 var externalAppRuntime = Environment.GetEnvironmentVariable("ASPIREUI_EXTERNAL_APPS_RUNTIME")?.Trim() is { Length: > 0 } named ? named : null;
+builder.Services.AddHttpForwarder();
 builder.Services.AddSingleton(sp => new ExternalAppProbe(sp.GetRequiredService<TargetService>(), runtime: externalAppRuntime));
 builder.Services.AddSingleton(sp => new ExternalAppBuilder(sp.GetRequiredService<ExternalAppStore>(), sp.GetRequiredService<TargetService>(),
     Path.Combine(Environment.GetEnvironmentVariable("WORKSPACE_DIR") ?? Path.Combine(dataDir, "workspace"), "_external")));
@@ -79,6 +80,11 @@ var app = builder.Build();
 Seeder.Run();
 app.Services.GetRequiredService<ExternalAppBuilder>().Recover();
 app.Services.GetRequiredService<ExternalAppService>().Recover();
+
+// First of all: what is sent to an app through its proxy route keeps its path, whatever it looks like. The routing
+// comes after it and before everything else, where it is without being written.
+app.UseExternalAppProxyPath();
+app.UseRouting();
 
 app.MapOpenApi();
 app.MapScalarApiReference(o => o.WithTitle("AspireUI API").WithTheme(ScalarTheme.Purple));

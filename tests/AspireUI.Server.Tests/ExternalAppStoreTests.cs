@@ -230,10 +230,10 @@ public class ExternalAppStoreTests
         var (store, _) = Fresh();
         var (token, secret) = store.CreateToken("orders", new ExternalAppLimits(), [], null);
 
-        Assert.True(store.SaveToken(token with { Limits = new ExternalAppLimits(MemoryMb: 64), PrivateOrigins = ["http://10.0.0.1"] }));
+        Assert.True(store.SaveToken(token with { Limits = new ExternalAppLimits(MemoryMb: 64), PrivateOrigins = ["http://10.0.0.1:80"] }));
 
         Assert.Equal(64, store.Resolve(secret)!.Limits.MemoryMb);
-        Assert.Equal(["http://10.0.0.1"], store.Resolve(secret)!.PrivateOrigins);
+        Assert.Equal(["http://10.0.0.1:80"], store.Resolve(secret)!.PrivateOrigins);
     }
 
     [Fact]

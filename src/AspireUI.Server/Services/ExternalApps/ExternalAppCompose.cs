@@ -7,10 +7,10 @@ namespace AspireUI.Server.Services.ExternalApps;
 
 /// <summary>
 /// What the file is made of. <c>Deploy</c> as the caller sent it, with values and not references;
-/// <c>Gateway</c> is the configuration of the gateway.
+/// <c>Gateway</c> is the configuration of the gateway, <c>PrivateOrigins</c> are those of the token.
 /// </summary>
 public record ExternalComposeInput(string Image, ExternalDeploy Deploy, ExternalAppLimits Limits, int HostPort,
-    string Gateway = ExternalAppCompose.ClosedGateway, string? Runtime = null);
+    string Gateway = ExternalAppCompose.ClosedGateway, string? Runtime = null, IReadOnlyList<string>? PrivateOrigins = null);
 
 /// <summary>
 /// The only compose file an external app can have. Nothing of it comes from a caller but values, and each of them
@@ -36,8 +36,11 @@ public static class ExternalAppCompose
 
     /// <summary>The name in an origin like <c>https://api.example.com</c>; null for anything else: another port, a path, an address.</summary>
     public static string? HostOf(string? origin) =>
-        origin is { Length: <= 261 } && Regex.Match(origin, @"\Ahttps://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?)\z") is { Success: true } m
-            ? m.Groups[1].Value : null;
+        origin?.StartsWith("https://", StringComparison.Ordinal) == true && IsName(origin["https://".Length..]) ? origin["https://".Length..] : null;
+
+    /// <summary>A DNS name of two parts or more in lower case. One part could be the name of a container.</summary>
+    public static bool IsName(string name) =>
+        name.Length <= 253 && Regex.IsMatch(name, @"\A(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?\z");
 
     /// <summary>The whole file. Throws when something could not be written safely, whoever forgot to check it before.</summary>
     public static string Write(ExternalComposeInput input)
@@ -49,10 +52,12 @@ public static class ExternalAppCompose
         Require(cpus >= LeastCpus && memory >= LeastMemoryMb && limits.Pids > 0, "limits");
         Require(deploy.Port is > 0 and <= 65535 && input.HostPort is > 0 and <= 65535, "port");
         Require(deploy.Env.Keys.All(IsVariable), "names of the environment");
-        var hosts = deploy.Hosts.Select(HostOf).Distinct().ToList();
-        Require(!hosts.Contains(null), "hosts");
+        var reach = ExternalAppGateway.Reach(deploy.Hosts, input.PrivateOrigins ?? []);
+        Require(reach is not null, "hosts");
+        var (names, origins) = reach!.Value;
 
-        var links = string.Join(", ", hosts.Select(h => Text("gateway:" + h)));
+        // To the app each name is the gateway. An origin with an address has none; the app reaches it as "gateway".
+        var links = string.Join(", ", names.Concat(origins.Where(o => o.HostNameType == UriHostNameType.Dns).Select(o => o.Host)).Distinct().Select(h => Text("gateway:" + h)));
         // The names too: "null" and "true" are none to YAML when they stand there bare.
         var environment = string.Concat(deploy.Env.OrderBy(e => e.Key, StringComparer.Ordinal).Select(e => $"\n      {Text(e.Key)}: {Text(e.Value)}"));
         var runtime = input.Runtime is { } name ? $"\n    runtime: {Text(name)}" : "";
@@ -91,7 +96,7 @@ public static class ExternalAppCompose
                 pids_limit: 64
                 configs: [{ source: gateway, target: /usr/local/etc/haproxy/haproxy.cfg }]
                 networks: [inner, outer]
-                ports: ["{{input.HostPort}}:8080"]
+                ports: ["{{input.HostPort}}:{{ExternalAppGateway.InboundPort(origins)}}"]
                 logging: { driver: json-file, options: { max-size: "1m", max-file: "2" } }
                 restart: unless-stopped
             networks:

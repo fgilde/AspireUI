@@ -117,7 +117,7 @@ public class SeederTests
     private static Dictionary<string, string?> Env(string value) => new()
     {
         ["ASPIREUI_EXTERNAL_APPS_TOKEN"] = value,
-        ["ASPIREUI_EXTERNAL_APPS_PRIVATE_ORIGINS"] = "http://192.168.1.5:8080; http://10.0.0.2",
+        ["ASPIREUI_EXTERNAL_APPS_PRIVATE_ORIGINS"] = "http://192.168.1.5:8080; http://10.0.0.2:81",
     };
 
     [Fact]
@@ -127,7 +127,7 @@ public class SeederTests
         seed(Env(ValueA));
         var token = store.Resolve(ValueA)!;
         Assert.Equal("external", token.Name);
-        Assert.Equal(["http://192.168.1.5:8080", "http://10.0.0.2"], token.PrivateOrigins);
+        Assert.Equal(["http://192.168.1.5:8080", "http://10.0.0.2:81"], token.PrivateOrigins);
         Assert.Equal(new ExternalAppLimits(), token.Limits);
         Assert.Null(token.TargetId);
 
@@ -215,6 +215,8 @@ public class SeederTests
                 { "externalTokens": [
                     null,
                     { "name": "short", "token": "too-short" },
+                    { "name": "origin", "token": "{{ValueB}}", "privateOrigins": ["http://10.0.0.7/admin"] },
+                    { "name": "nothing", "token": "{{ValueB}}", "privateOrigins": [null] },
                     { "name": "none", "token": "{{ValueB}}", "limits": { "memoryMb": 0 } },
                     { "token": "{{ValueB}}" },
                     { "name": "empty" },

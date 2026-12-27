@@ -1,9 +1,11 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using AspireUI.Server.Models;
 using AspireUI.Server.Services;
 using AspireUI.Server.Services.ExternalApps;
 using Microsoft.AspNetCore.Http.Features;
+using Yarp.ReverseProxy.Forwarder;
 
 namespace AspireUI.Server.Endpoints;
 
@@ -20,6 +22,32 @@ public static class ExternalAppEndpoints
     private const int MaxText = 200;
     private const int MaxLabels = 32;
     private const int MaxKeep = 100;
+
+    private const string ProxyPath = "external.proxy-path";
+
+    /// <summary>
+    /// Keeps what follows ".../proxy" as it was sent, for the app alone. The server has resolved "/.." and "/%2e%2e" by
+    /// now, and with them a path meant for an app would arrive at another route of this server. To be used before
+    /// the routing.
+    /// </summary>
+    public static void UseExternalAppProxyPath(this WebApplication app) => app.Use((ctx, next) =>
+    {
+        var sent = ctx.Features.Get<IHttpRequestFeature>()?.RawTarget ?? "";
+        // "GET http://host/path" is a way to write a request too.
+        if (!sent.StartsWith('/') && sent.IndexOf("://", StringComparison.Ordinal) is > 0 and var scheme)
+            sent = sent.IndexOf('/', scheme + 3) is > 0 and var slash ? sent[slash..] : "/";
+        var proxied = Regex.Match(sent, @"\A((?i:/api/external/apps)/[a-z0-9-]{1,64}/(?i:environments)/(?:live|preview)/(?i:proxy))(/[^?]*)?(\?.*)?\z", RegexOptions.Singleline);
+        if (proxied.Success)
+        {
+            ctx.Request.Path = proxied.Groups[1].Value + "/";
+            ctx.Items[ProxyPath] = (proxied.Groups[2].Success ? proxied.Groups[2].Value : "/") + proxied.Groups[3].Value;
+        }
+        // Written in any other way nothing of this group has such a part in its path, and nothing leaves it by one.
+        else if ((sent.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase) || ctx.Request.Path.StartsWithSegments(Prefix))
+                 && Regex.IsMatch(sent.Split('?')[0], @"/(\.|%2e){1,2}(/|\z)", RegexOptions.IgnoreCase))
+            ctx.Request.Path = Prefix + "/-";
+        return next(ctx);
+    });
 
     /// <summary>
     /// Lets nobody without a token near the routes. In the pipeline and not a filter of the group: a filter
@@ -184,7 +212,7 @@ public static class ExternalAppEndpoints
                     + $"of {MaxBodyBytes / 1024} KB at most.");
             var deploy = new ExternalDeploy(body.Revision ?? "", body.Port ?? 0, body.HealthPath, body.Hosts?.Select(h => h ?? "").ToList() ?? [],
                 body.Env?.ToDictionary(e => e.Key, e => e.Value!) ?? [], body.Cpus, body.MemoryMb, body.DataMb);
-            if (ExternalAppService.Problem(deploy) is { } problem) return Invalid(problem);
+            if (ExternalAppService.Problem(deploy, Token(ctx).PrivateOrigins) is { } problem) return Invalid(problem);
             await Ready(ctx);
             return Results.Json(EnvironmentView(await service.DeployAsync(Token(ctx), found, environment, deploy, ctx.RequestAborted)),
                 statusCode: StatusCodes.Status202Accepted);
@@ -221,6 +249,19 @@ public static class ExternalAppEndpoints
             if (tail is not null && !(int.TryParse(tail, out lines) && lines is >= 1 and <= ExternalAppService.MostLogLines))
                 return Invalid($"The tail has to be a number of lines from 1 to {ExternalAppService.MostLogLines}.");
             return Results.Text(await Task.Run(() => service.Logs(found, environment, lines)), "text/plain; charset=utf-8");
+        });
+
+        // Any method, WebSockets too. The path is not taken from the route: see UseExternalAppProxyPath.
+        api.Map(environments + "/proxy/{**path}", async (string externalId, string environment, HttpContext ctx, IHttpForwarder forwarder) =>
+        {
+            var found = Of(externalId, environment, ctx);
+            if (ctx.Items[ProxyPath] is not string path || store.GetEnvironment(found.Id, environment) is not { } row) return NotFound();
+            if (path.Any(c => c is <= ' ' or > '~' or '#')) return Invalid("The path has to be percent-encoded.");
+            if (!row.Wanted || row.State == "stopped")
+                return Error(StatusCodes.Status409Conflict, "external.stopped", "The app is stopped. Start it first.");
+            if (await service.Forward(ctx, forwarder, found, row, path)) return Results.Empty;
+            ctx.Response.Clear();
+            return Error(StatusCodes.Status502BadGateway, "external.no_answer", "The app did not answer.");
         });
 
         api.Map("/{**rest}", (HttpContext _) => NotFound());

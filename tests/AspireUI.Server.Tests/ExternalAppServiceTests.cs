@@ -178,6 +178,48 @@ public class ExternalAppServiceTests
     }
 
     [Fact]
+    public async Task The_gateway_gets_a_key_of_its_own_that_stands_in_the_file_only()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        var row = await bench.Deployed(app, 'a');
+        var key = bench.Store.Reveal(row.GatewayKeyRef)!;
+        Assert.Matches("\\A[0-9a-f]{64}\\z", key);
+        Assert.Contains($"-m str {key} }}", bench.Up.Single());
+        Assert.Contains("frontend inbound", bench.Up.Single());
+
+        // Another one for the other environment, kept for the next deploy, and in no command and no log.
+        Assert.NotEqual(key, bench.Store.Reveal((await bench.Deployed(app, 'a', "preview")).GatewayKeyRef));
+        bench.Answers["compose up"] = new(false, $"haproxy.cfg: {key}");
+        await bench.Deployed(app, 'b');
+        Assert.Equal(key, bench.Store.Reveal(bench.Store.GetEnvironment(app.Id, "live")!.GatewayKeyRef));
+        Assert.DoesNotContain(bench.Lines, l => l.Contains(key));
+        Assert.Contains(bench.Log, l => l.Contains("haproxy.cfg: ***"));
+        Assert.DoesNotContain(bench.Log, l => l.Contains(key));
+    }
+
+    [Fact]
+    public async Task A_private_origin_that_was_taken_back_is_not_opened_again()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        const string origin = "http://10.0.0.7:9000";
+        ExternalDeploy deploy = ExternalAppComposeTests.Deploy(hosts: [origin]);
+        Assert.Equal(422, (await Assert.ThrowsAsync<ExternalAppRefused>(() => bench.Service.DeployAsync(bench.Token, app, "live", deploy, default))).Status);
+        bench.Store.SaveToken(bench.Token with { PrivateOrigins = [origin] });
+        await bench.Service.DeployAsync(bench.Store.FindToken(bench.Token.Id)!, app, "live", deploy, default);
+        Assert.Equal("running", (await bench.Settled(app)).State);
+        Assert.Contains("server origin 10.0.0.7:9000", bench.Up.Single());
+
+        bench.Store.SaveToken(bench.Token with { PrivateOrigins = [] });
+        await Bench.Once(() => { bench.Service.Start(app, "live"); return Task.FromResult(0); });
+
+        Assert.Equal(("failed", "One of its hosts is no private origin of the token any more. Deploy it again without it."),
+            (await bench.Settled(app)) is var row ? (row.State, row.Reason) : default);
+        Assert.Single(bench.Up);
+    }
+
+    [Fact]
     public async Task An_unbuilt_revision_is_not_deployed()
     {
         using var bench = new Bench();
@@ -403,7 +445,7 @@ public class ExternalAppServiceTests
     [Fact]
     public void Each_bound_of_a_deploy_holds_at_the_number_itself()
     {
-        static bool Ok(ExternalDeploy deploy) => ExternalAppService.Problem(deploy) is null;
+        static bool Ok(ExternalDeploy deploy) => ExternalAppService.Problem(deploy, []) is null;
         var plain = ExternalAppComposeTests.Deploy();
         ExternalDeploy Hosts(int n) => plain with { Hosts = [.. Enumerable.Range(1, n).Select(i => $"https://h{i}.example.com")] };
         ExternalDeploy Variables(int n) => plain with { Env = Enumerable.Range(1, n).ToDictionary(i => $"V{i}", _ => "v") };
@@ -613,13 +655,14 @@ public class ExternalAppServiceTests
                 using var client = await listener.AcceptTcpClientAsync();
                 using var reader = new StreamReader(client.GetStream());
                 asked.Enqueue(await reader.ReadLineAsync() ?? "");
-                while (!string.IsNullOrEmpty(await reader.ReadLineAsync())) { }
-                await client.GetStream().WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 302 Found\r\nLocation: http://localhost:{port}/elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+                while (await reader.ReadLineAsync() is { Length: > 0 } line) if (line.StartsWith("X-App-Gateway-Key")) asked.Enqueue(line);
+                await client.GetStream().WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 302 Found\r\nX-App-Answer: container\r\nLocation: http://localhost:{port}/elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
             }
         });
         using var bench = new Bench();
         var app = bench.App();
-        var row = bench.Store.SaveEnvironment(new(app.Id, "live", Revision('a'), "stopped", null, port, bench.Store.Keep("k", "t"),
+        var key = new string('7', 64);
+        var row = bench.Store.SaveEnvironment(new(app.Id, "live", Revision('a'), "stopped", null, port, bench.Store.Keep(key, "t"),
             ExternalAppComposeTests.Deploy() with { HealthPath = "/health" }, false, null));
         var service = new ExternalAppService(bench.Store, bench.Builder, _ => new("local", "This machine", TargetKind.Local), (_, _, _, _, _) => new(true, ""),
             Path.Combine(bench.Root, "other"), _ => [], patience: TimeSpan.FromSeconds(20), log: bench.Log.Enqueue);
@@ -627,7 +670,7 @@ public class ExternalAppServiceTests
         service.Start(app, "live");
 
         Assert.Equal("running", (await bench.Settled(app)).State);
-        Assert.Equal(["GET /health HTTP/1.1"], asked);
+        Assert.Equal(["GET /health HTTP/1.1", "X-App-Gateway-Key: " + key], asked);
     }
 
     [Fact]

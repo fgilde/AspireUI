@@ -79,7 +79,7 @@ to exist (seed it in the same run) and the token inherits that user's permission
 
 ```
 ASPIREUI_EXTERNAL_APPS_TOKEN=a_long_random_value_of_32_characters_or_more
-ASPIREUI_EXTERNAL_APPS_PRIVATE_ORIGINS=http://192.168.1.5:8080;http://10.0.0.7
+ASPIREUI_EXTERNAL_APPS_PRIVATE_ORIGINS=http://192.168.1.5:8080;https://nas.example.com
 ```
 
 Another application can keep apps of its own on this install. Its token belongs to no user: it opens
@@ -89,7 +89,8 @@ seeds one token named `external`; the seed file takes any number under `external
 
 A token that is there already keeps its limits, private origins and target. Its value is the exception to
 the rule above: when it changes, the new value replaces the old one and the token keeps its apps. A token
-somebody revoked stays revoked until its value changes. The seed changes only tokens it made itself: when
+somebody revoked stays revoked until its value changes. (Private origins are described
+[below](#what-an-app-may-reach).) The seed changes only tokens it made itself: when
 an administrator made one of the same name, that one stays as it is, the seed makes none next to it, and
 the server's log says so.
 
@@ -107,12 +108,13 @@ The application sends the token in the header `X-AspireUI-Token`:
 | `PUT /api/external/apps/{externalId}/environments/{live or preview}` | Runs a built revision there; `202` with the environment, which is `deploying` |
 | `POST …/environments/{environment}/start`, `…/stop` | Starts (`202`) or stops (`200`) it |
 | `GET …/environments/{environment}/logs?tail=200` | The last lines the app wrote, as text; 1 to 2,000 |
+| Any method on `…/environments/{environment}/proxy/{path}` | Passes the request to the app and streams its answer back, see [below](#sending-requests-to-an-app) |
 | `DELETE …/environments/{environment}?data=false` | Removes it. Its `/data` stays unless `data=true`; `204` also when it is gone already, `503` when the Docker host did not remove everything, `409` while the whole app is being removed |
 
 `externalId` is the application's own id: up to 64 lower-case letters, digits and hyphens. `name` and
 `owner` are required, and what a `PUT` leaves out is empty afterwards. Errors are `{ "code", "message" }`:
 `external.unauthorized` (401), `external.not_found` (404), `external.limit` (409), `external.invalid` (422)
-and `external.not_ready` (503).
+and `external.not_ready` (503), on the proxy route also `external.stopped` (409) and `external.no_answer` (502).
 
 #### Builds
 
@@ -169,7 +171,7 @@ refused too, not ignored.
 | --- | --- |
 | `port` | 1024 to 65535: where the app listens inside its container |
 | `healthPath` | A path of up to 200 characters, without a query |
-| `hosts` | Up to 50 origins such as `https://api.example.com`: lower case, no other port, no path, no address in numbers |
+| `hosts` | Up to 50 origins such as `https://api.example.com`: lower case, no other port, no path, no address in numbers. Also private origins of the token, as they stand there |
 | `env` | Up to 100 variables, each value up to 16,384 characters, the whole body up to 64 KB. The values are stored encrypted and never returned. `PORT` and `DATA_DIR` (`/data`) are set by AspireUI and cannot be sent |
 | `cpus`, `memoryMb` | From 0.01 CPUs and 6 MB up to the limits of the token (0.5 and 512). More than the token allows becomes the limit of the token, as does a value left out; zero and less is refused |
 | `dataMb` | More than zero. It is stored, but the size of `/data` is **not limited** yet |
@@ -179,9 +181,6 @@ runs as user 10001 without any capability and without a way to gain one. Its fil
 (64 MB, in memory) and `/data`, a volume that belongs to that user and starts empty, whatever the image holds there. It is
 attached to an isolated network of its own, together with a gateway, which is the only thing with a published port. The
 app gets no folder and no device of the Docker host, no Docker socket and no swap. At most 10 MB of its log are kept.
-
-For now the gateway is closed in both directions: it does not pass requests to the app, and it lets the app reach none of
-its `hosts`. A deploy therefore ends as `failed`.
 
 An environment is `deploying`, `running`, `stopped` or `failed`. It is `running` once the health path answers with 2xx or
 3xx within 60 seconds, asked through the gateway; without a path any answer of the app counts. Otherwise it is `failed`,
@@ -197,7 +196,74 @@ removal of the environment, unless that is asked for with `data=true`, and goes 
 kernel of its own between the app and the Docker host. The runtime has to be installed there. When it does not work,
 `GET /api/external/info` says so, and nothing new is built or run.
 
-Like the builder, this template has not been verified on a Docker host yet.
+#### What an app may reach
+
+The app has no network but the one it shares with its gateway. To the app, the names of its `hosts` are the gateway, and
+the gateway lets out a connection to port 443 when all of this is true:
+
+- It begins with a TLS greeting that names one of the `hosts`, exactly.
+- The gateway finds an IPv4 address for that name.
+- The address is a public one. Private, loopback, link-local (with the metadata service of the clouds), carrier-grade
+  NAT, multicast, documentation and other reserved ranges are refused. The gateway connects to the very address it checked.
+
+TLS stays between the app and the host: the gateway reads the name and nothing else. For the author of an app this means:
+
+- No plain HTTP and no other port than 443, also not to a declared host.
+- No connection to an address, and none to a name that was not declared. Such a name is not found.
+- No greeting that hides or leaves out the name (Encrypted Client Hello, or none at all).
+- No host that has IPv6 addresses only, and no DNS questions of the app's own.
+- A connection that is silent for 10 minutes is closed.
+
+Other apps, the Docker host at its private addresses and everything else in your network are out of reach. A Docker host
+with a public address of its own can be reached there like any other, when a declared host leads to it.
+
+**Private origins** are the exception for something in your own network. Only an operator can give them to a token, with
+`privateOrigins` in the seed file or the variable above. An app reaches one only when its deploy lists it among its `hosts`,
+written the same way, and then on the port it names and without the check of the address.
+
+| Private origin | How the app reaches it |
+| --- | --- |
+| `https://nas.example.com`, `https://nas.example.com:8443` | By its name. Several can share a port |
+| `http://nas.example.com:8080` | By its name. It needs a port that no other private origin of the token uses, and not 443 |
+| `http://192.168.1.5:8080`, `https://192.168.1.5:8443` | At the host name `gateway`, here `http://gateway:8080`, because an address leads nowhere from inside the app. The same rule for the port |
+
+Each is a scheme, a name with a dot in it or an IPv4 address, and a port, which `https` with a name can leave out. All in
+lower case, without a path, a user or a wildcard. A token with anything else is refused, and the server's log says so.
+Behind an origin with `http`, or with an address, the gateway passes on whatever the app sends to that port, not only HTTP.
+When an origin is taken from a token, apps that run keep it until they are deployed or started again.
+
+The gateway has one CPU, 64 MB of memory and 512 connections, both directions together.
+
+#### Sending requests to an app
+
+The gateway publishes a port on the Docker host. It answers `403` to every request without the key of that environment,
+which AspireUI made and never shows. The way in is the proxy route:
+
+```
+GET /api/external/apps/orders/environments/live/proxy/api/items?page=2
+X-AspireUI-Token: …
+Authorization: Bearer …
+```
+
+The app gets `GET /api/items?page=2`. Method, body and headers arrive as they were sent, `Host`, `Authorization` and
+cookies among them; only `X-AspireUI-Token` is taken out. The path is not tidied up: `/..` and `%2F` arrive as they are and
+never lead to another route of AspireUI. WebSockets work. Bodies are streamed, up to 2 GB for a request. A request or a WebSocket on
+which nothing moves for 10 minutes is ended.
+
+Everything the app answers carries `X-App-Answer: container`, whatever the app itself wrote there. The errors of AspireUI
+never do:
+
+| Answer | Meaning |
+| --- | --- |
+| `404` `external.not_found` | This token has no such app, or the app no such environment |
+| `409` `external.stopped` | The environment is stopped |
+| `502` `external.no_answer` | The app did not answer, for example because it is still starting |
+
+Between AspireUI and a remote Docker host these requests travel over plain HTTP, with the key and the visitor's
+`Authorization` in them. Use a network you trust for that.
+
+How far this holds: like the builder, the template of the app and the rules of its gateway have not been verified on a
+Docker host yet. The networks they build on were tried on Docker Desktop 4.49.0 (engine 28.5.1).
 
 ### Apps and stacks
 

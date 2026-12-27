@@ -81,6 +81,7 @@ public class ExternalAppStore
     {
         Require(!string.IsNullOrWhiteSpace(name), "name");
         RequireLimits(limits);
+        RequireOrigins(privateOrigins);
         var secret = string.IsNullOrWhiteSpace(value)
             ? TokenPrefix + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32))
             : value.Trim();
@@ -151,6 +152,7 @@ public class ExternalAppStore
     {
         Require(!string.IsNullOrWhiteSpace(token.Name), "name");
         RequireLimits(token.Limits);
+        RequireOrigins(token.PrivateOrigins);
         return Execute("UPDATE external_tokens SET name=$n, limits=$l, private_origins=$o, target_id=$t WHERE id=$i AND revoked_at IS NULL",
             ("$i", token.Id), ("$n", token.Name), ("$l", ToJson(token.Limits)), ("$o", ToJson(token.PrivateOrigins)),
             ("$t", token.TargetId)) > 0;
@@ -159,6 +161,11 @@ public class ExternalAppStore
     /// <summary>Revokes a token. Its row stays, because its apps go on running and belong to it.</summary>
     public bool DeleteToken(string id) =>
         Execute("UPDATE external_tokens SET revoked_at=$t WHERE id=$i AND revoked_at IS NULL", ("$t", Now()), ("$i", id)) > 0;
+
+    private static void RequireOrigins(IReadOnlyList<string> origins)
+    {
+        if (ExternalAppGateway.Problem(origins) is { } problem) throw new ArgumentException(problem);
+    }
 
     // Zero or less means "no limit" to docker, which is the opposite of what someone typing 0 wants here.
     private static void RequireLimits(ExternalAppLimits l) => Require(

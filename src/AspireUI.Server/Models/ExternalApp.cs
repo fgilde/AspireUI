@@ -7,7 +7,7 @@ namespace AspireUI.Server.Models;
 public record ExternalAppLimits(int MaxApps = 20, double Cpus = 0.5, int MemoryMb = 512, int Pids = 128, int DataMb = 1024,
     int ContextMb = 50, int ImageMb = 1024, int BuildMinutes = 10);
 
-/// <summary><c>PrivateOrigins</c>, e.g. http://192.168.1.5:8080, are set by an administrator only.</summary>
+/// <summary><c>PrivateOrigins</c>, e.g. http://192.168.1.5:8080, are set by an administrator only; see <c>ExternalAppGateway</c>.</summary>
 public record ExternalToken(string Id, string Name, string Prefix, string CreatedAt, string? LastUsed, ExternalAppLimits Limits,
     IReadOnlyList<string> PrivateOrigins, string? TargetId);
 
