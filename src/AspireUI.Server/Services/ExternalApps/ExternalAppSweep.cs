@@ -28,6 +28,10 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
     private const int WideEvery = 30;   // looks: five minutes
     private static readonly TimeSpan LookTime = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan SizeTime = TimeSpan.FromMinutes(2);
+    /// <summary>A constant: the total, and a word on a line of its own when du did not end well.</summary>
+    private const string SizeScript = "du -sk /data 2>/dev/null || echo partial";
+    /// <summary>How many measurements in a row have to fail before somebody is told.</summary>
+    private const int UnmeasuredToTell = 3;
     private static readonly TimeSpan AnswerTime = TimeSpan.FromSeconds(15);
     /// <summary>How often an app that is well is asked for its health.</summary>
     private static readonly TimeSpan AskAgain = TimeSpan.FromMinutes(1);
@@ -54,6 +58,7 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
     private readonly ConcurrentDictionary<string, DateTimeOffset> _asked = new();
     private readonly ConcurrentDictionary<string, byte> _told = new();
     private readonly ConcurrentDictionary<string, byte> _wide = new();
+    private readonly ConcurrentDictionary<string, (int Times, DateTimeOffset Since)> _unmeasured = new();
     // What was wanted when the server started and has not been seen running since.
     private readonly Lazy<ConcurrentDictionary<string, (int Failed, DateTimeOffset Next)>> _toStart = new(() => new(
         store.ListAllApps().SelectMany(a => store.ListEnvironments(a.Id)).Where(e => e.Wanted && e.OverMb is null)
@@ -148,7 +153,7 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
         {
             _seen.TryRemove(place.Id, out _);
             Tell("look " + place.Id, $"external apps: target {place.Id} does not say what runs there: {(said.Ok ? "its answer cannot be read" : said.Log)}");
-            var since = _lastLook.GetValueOrDefault(place.Id, _began).UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            var since = Stamp(_lastLook.GetValueOrDefault(place.Id, _began));
             // The last state stays. A reason that says more than this one does too.
             foreach (var row in rows.Where(r => r.State is not ("deploying" or "failed") && (r.State == "unhealthy" && r.OverMb is null || r.Reason is null || IsNotAsked(r))))
                 service.Saw(row, row.State, $"{NotAsked}{since} UTC: the Docker host does not answer.", row.CheckedAt);
@@ -234,25 +239,35 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
                 if (SizeKb(target, app, row, container.Name) is { } used)
                 {
                     _told.TryRemove(key, out _);
+                    _unmeasured.TryRemove(key, out _);
+                    if (row.Note is not null) store.SetNote(app.Id, row.Name, null);
                     service.StopOver(app, row.Name, used);
+                    continue;
                 }
-                else Tell(key, $"external apps: the size of /data of {app.ExternalId} {row.Name} could not be measured. Nothing is stopped for it.");
+                var (times, since) = _unmeasured.AddOrUpdate(key, _ => (1, _time.GetUtcNow()), (_, before) => (before.Times + 1, before.Since));
+                if (times < UnmeasuredToTell) continue;
+                // One from before a restart of the server knows the earlier time.
+                if (row.Note is null) store.SetNote(app.Id, row.Name, $"Its data could not be measured since {Stamp(since)} UTC.");
+                Tell(key, $"external apps: the size of /data of {app.ExternalId} {row.Name} could not be measured {times} times in a row. Nothing is stopped for it.");
             }
         return Task.CompletedTask;
     }
 
     // With the volumes of the app's container and not with the volume by its name: docker would make one that is not there.
     // As root without its rights but the one to read everything: the app decides what its files allow.
+    // Null when it could not be measured. Files that vanish while du counts make it fail, and an app can see to that. The
+    // total it prints then is still a lower bound: over the limit it counts, below it says nothing.
     private long? SizeKb(DeployTarget target, ExternalApp app, ExternalEnvironment row, string container)
     {
         var name = service.ProjectOf(app.Id, row.Name) + "-size";
         if (!Ask(target, LookTime, "rm", "--force", name).Ok) return null;
         var said = Ask(target, SizeTime, "run", "--rm", "--name", name, "--label", $"{ExternalAppBuilder.Label}={app.Id}", "--network", "none", "--read-only",
             "--cap-drop", "ALL", "--cap-add", "DAC_READ_SEARCH", "--security-opt", "no-new-privileges", "--memory", "64m",
-            "--volumes-from", container + ":ro", HostCapabilities.ProbeImage, "du", "-sk", "/data");
+            "--volumes-from", container + ":ro", HostCapabilities.ProbeImage, "sh", "-c", SizeScript);
         if (!said.Ok) Ask(target, LookTime, "rm", "--force", name);   // the end of the client does not end the container
-        return said.Ok && Regex.Match(said.Log, @"\A(\d+)\s+/data\s*\z") is { Success: true } size
-            && long.TryParse(size.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var kb) ? kb : null;
+        if (!said.Ok || Regex.Match(said.Log, @"\A([0-9]+)[ \t]+/data(\r?\npartial)?\s*\z") is not { Success: true } size
+            || !long.TryParse(size.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var kb)) return null;
+        return !size.Groups[2].Success || store.FindToken(app.TokenId) is { } token && ExternalAppService.IsOver(kb, row.Spec, token) ? kb : null;
     }
 
     // ---- leftovers
@@ -288,6 +303,7 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
     // ---- small things
 
     private static string Key(string appId, string environment) => $"{appId} {environment}";
+    private static string Stamp(DateTimeOffset at) => at.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
     private static bool IsNotAsked(ExternalEnvironment row) => row.Reason?.StartsWith(NotAsked, StringComparison.Ordinal) == true;
 
     private List<Container> Of(List<Container> seen, ExternalEnvironment row)

@@ -257,7 +257,7 @@ public class StorageExternalAppTests
     private static readonly string Revision = new('a', 64);
     private const string OfAnother = "ax999999999999";
 
-    private static readonly StorageExternalApps External = new(new Dictionary<string, string> { [Base] = "orders-app" }, new HashSet<string> { Base + "-live" },
+    private static readonly StorageExternalApps External = new(new Dictionary<string, string> { [Base] = "orders-app" }, new Dictionary<string, string?> { [Base + "-live"] = null },
         ["sha256:" + new string('b', 64), "sha256:" + new string('c', 64)], [("ax0123456789ab-live_inner", Id)]);
 
     // Nothing here runs and nothing is attached: as it looks while an app is stopped or between two builds.
@@ -310,6 +310,14 @@ public class StorageExternalAppTests
         Assert.Equal("data the external app 'orders-app' left when this environment was removed", Kept(Base + "-preview_data").Reason);
         Assert.Equal("data of an external app this server does not know (any more)", Kept(OfAnother + "-live_data").Reason);
         Assert.Equal("belongs to an external app this server does not know (any more)", Kept($"{OfAnother}:{Revision}").Reason);
+    }
+
+    [Fact]
+    public void Data_that_cannot_be_measured_is_shown_as_that()
+    {
+        var report = Report(External with { Environments = new Dictionary<string, string?> { [Base + "-live"] = "The note." } });
+        Assert.Equal("belongs to the external app 'orders-app'. The note.", Assert.Single(report.InUse, i => i.Name == Base + "-live_data").Reason);
+        Assert.Equal("belongs to the external app 'orders-app'", Assert.Single(report.InUse, i => i.Name == Base + "-live-app-1").Reason);
     }
 
     // Also where nothing is known about apps: the names are enough to keep the hands off.

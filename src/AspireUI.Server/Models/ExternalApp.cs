@@ -22,10 +22,11 @@ public record ExternalBuild(string AppId, string Revision, string State, string 
 /// <summary>
 /// Name: live | preview. State: deploying | running | unhealthy | stopped | failed. <c>CheckedAt</c> is empty until
 /// <c>Spec</c> has answered once; until then <c>Good</c> is the last version that did, if there was one. <c>OverMb</c> is the
-/// limit its data was over when it was stopped for it; it is not started again under the same one.
+/// limit its data was over when it was stopped for it; it is not started again under the same one. <c>Note</c> is
+/// something to know that changes nothing: that its data cannot be measured.
 /// </summary>
 public record ExternalEnvironment(string AppId, string Name, string Revision, string State, string? Reason, int HostPort,
-    string GatewayKeyRef, ExternalDeploy Spec, bool Wanted, string? CheckedAt, ExternalGood? Good = null, int? OverMb = null);
+    string GatewayKeyRef, ExternalDeploy Spec, bool Wanted, string? CheckedAt, ExternalGood? Good = null, int? OverMb = null, string? Note = null);
 
 /// <summary>An environment that was removed on purpose, and when. <c>OverMb</c>: its data stayed, and is over this limit.</summary>
 public record ExternalRemoved(string ExternalId, DateTimeOffset At, int? OverMb);

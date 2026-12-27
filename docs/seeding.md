@@ -225,9 +225,12 @@ then, and so is a deploy with the same limit or a lower one, also of another rev
 - the removal of the environment with `data=true` and a new deploy. That deletes the data.
 
 This is a look every five minutes and not a quota of the disk: an app that writes fast can pass the limit in between, and
-fill the disk of the Docker host. When a size cannot be measured, the app goes on and the server's log says so. An app can
-bring that about, for example by adding and deleting files all the time. For apps you do not trust, use a Docker host of
-its own.
+fill the disk of the Docker host. When files vanish while they are counted, what was counted still stops an app that is over
+its limit. When a size cannot be measured, the app goes on. That happens for example when `/data` holds so many files that
+counting them takes more than two minutes: such an app is not stopped, however much it keeps. After three such measurements
+in a row the `note` of the environment says `Its data could not be measured since …`. The storage page shows it too, and the
+server's log has a line about it. The note goes with the next measurement that succeeds. For apps you do not trust, use a
+Docker host of its own.
 
 ##### After a restart of AspireUI
 

@@ -269,7 +269,7 @@ public static class ExternalAppEndpoints
 
     // Without our own id and the name of the image, which are nobody's business outside.
     private static object BuildView(ExternalBuild b) => new { b.Revision, b.State, b.Error, b.Log, b.CreatedAt, b.FinishedAt };
-    private static object EnvironmentView(ExternalEnvironment e) => new { e.Name, e.Revision, e.State, e.Reason, e.Wanted, e.CheckedAt };
+    private static object EnvironmentView(ExternalEnvironment e) => new { e.Name, e.Revision, e.State, e.Reason, e.Wanted, e.CheckedAt, e.Note };
     private static IResult Accepted(ExternalBuild build) => Results.Json(BuildView(build), statusCode: StatusCodes.Status202Accepted);
     private static IResult Invalid(string message) => Error(StatusCodes.Status422UnprocessableEntity, "external.invalid", message);
 

@@ -789,7 +789,7 @@ public class ExternalAppEnvironmentEndpointTests(ExternalAppFactory f) : IClassF
             env = new { API_KEY = "env-secret" }, cpus = 0.25, memoryMb = 64, dataMb = 10 });
         Assert.Equal(HttpStatusCode.Accepted, answer.StatusCode);
         var text = await answer.Content.ReadAsStringAsync();
-        Assert.Equal(["name", "revision", "state", "reason", "wanted", "checkedAt"], JsonDocument.Parse(text).RootElement.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(["name", "revision", "state", "reason", "wanted", "checkedAt", "note"], JsonDocument.Parse(text).RootElement.EnumerateObject().Select(p => p.Name));
         Assert.DoesNotContain("env-secret", text);
         await State(client, "running");
 

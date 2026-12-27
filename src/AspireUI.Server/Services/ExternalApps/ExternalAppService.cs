@@ -135,7 +135,7 @@ public partial class ExternalAppService
             {
                 row = new(app.Id, environment, previous?.Revision ?? deploy.Revision, stopped ? "stopped" : "deploying", null,
                     before?.HostPort ?? FreePort(target, used), key, deploy, !stopped, null,
-                    previous is null ? null : new(previous.Spec, previous.CheckedAt!));
+                    previous is null ? null : new(previous.Spec, previous.CheckedAt!), Note: before?.Note);
                 try { row = _store.SaveEnvironment(row); }
                 catch (InvalidOperationException) { throw Missing(); }   // deleted a moment ago
             }

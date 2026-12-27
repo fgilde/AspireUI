@@ -18,10 +18,10 @@ public record StorageReport(long TotalBytes, long ReclaimableBytes, long InUseBy
 
 /// <summary>
 /// What is known of external apps. <c>Apps</c>: the start of the names of an app's things, like <c>ax0123456789ab</c>, and its
-/// external id. <c>Environments</c>: those there are, like <c>ax0123456789ab-live</c>. <c>ImageIds</c>: images the apps need, by
+/// external id. <c>Environments</c>: those there are, like <c>ax0123456789ab-live</c>, and their note. <c>ImageIds</c>: images the apps need, by
 /// id. <c>Networks</c>: their names, and the app they are labelled with.
 /// </summary>
-public record StorageExternalApps(IReadOnlyDictionary<string, string> Apps, IReadOnlySet<string> Environments,
+public record StorageExternalApps(IReadOnlyDictionary<string, string> Apps, IReadOnlyDictionary<string, string?> Environments,
     IReadOnlyList<string> ImageIds, IReadOnlyList<(string Name, string AppId)> Networks);
 
 /// <summary>
@@ -73,7 +73,7 @@ public class StorageService(DeployService deploy, DeploymentStore deployments, S
         var networks = deploy.Docker(".", $"network ls --filter label={ExternalAppBuilder.Label} --format \"{{{{json .}}}}\"");
         if (!networks.Ok) return null;
         return new(apps.ToDictionary(a => BaseName(a.Id), a => a.ExternalId),
-            apps.SelectMany(a => external.ListEnvironments(a.Id)).Select(e => ExternalAppStore.DockerName(e.AppId, e.Name)).ToHashSet(), images,
+            apps.SelectMany(a => external.ListEnvironments(a.Id)).ToDictionary(e => ExternalAppStore.DockerName(e.AppId, e.Name), e => e.Note), images,
             [.. networks.Log.Split('\n').Where(l => l.TrimStart().StartsWith('{')).Select(l => JsonDocument.Parse(l).RootElement)
                 .Select(n => (S(n, "Name"), Label(S(n, "Labels"), ExternalAppBuilder.Label) ?? ""))]);
     }
@@ -163,8 +163,9 @@ public class StorageService(DeployService deploy, DeploymentStore deployments, S
         var app = external?.Apps.GetValueOrDefault(start);
         var data = shape.Success && name.EndsWith("_data", StringComparison.Ordinal);
         if (app is null) return (null, $"{(data ? "data of" : "belongs to")} an external app this server does not know (any more)");
-        return (app, data && !external!.Environments.Contains(start + shape.Groups[2].Value)
-            ? $"data the external app '{app}' left when this environment was removed" : $"belongs to the external app '{app}'");
+        if (!data) return (app, $"belongs to the external app '{app}'");
+        return (app, external!.Environments.TryGetValue(start + shape.Groups[2].Value, out var note)
+            ? $"belongs to the external app '{app}'{(note is null ? "" : $". {note}")}" : $"data the external app '{app}' left when this environment was removed");
     }
 
     // Docker's list has the first digits only, with or without "sha256:" in front.

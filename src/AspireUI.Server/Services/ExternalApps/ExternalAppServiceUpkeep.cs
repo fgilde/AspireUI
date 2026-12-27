@@ -11,6 +11,8 @@ public partial class ExternalAppService
     /// <summary>How much /data may hold, in MB. A row stored before a deploy was held to its token may ask for more.</summary>
     internal static int DataLimit(ExternalDeploy deploy, ExternalToken token) => Math.Min(deploy.DataMb ?? token.Limits.DataMb, token.Limits.DataMb);
 
+    internal static bool IsOver(long usedKb, ExternalDeploy deploy, ExternalToken token) => usedKb > DataLimit(deploy, token) * 1024L;
+
     private static ExternalAppRefused OverLimit(int limitMb) => new(StatusCodes.Status409Conflict, "external.limit", OverReason(limitMb));
 
     /// <summary>The compose project of an environment: the start of the names of its containers, networks and volume.</summary>
@@ -59,12 +61,12 @@ public partial class ExternalAppService
         {
             if (_store.GetEnvironment(app.Id, environment) is not { } row || _store.FindToken(app.TokenId) is not { } token) return;
             var limit = DataLimit(row.Spec, token);
-            if (row.OverMb is null && !(usedKb > limit * 1024L)) return;
+            if (row.OverMb is null && !(usedKb is { } used && IsOver(used, row.Spec, token))) return;
             var over = row.OverMb ?? limit;
             row = _store.SaveEnvironment(row with { Wanted = false, OverMb = over, Reason = OverReason(over) });
             var stopped = Compose(target, Project(app, environment), ExternalAppBuilder.CleanTime, default, "stop", "--timeout", "5");
             if (stopped.Ok) _store.SetState(app.Id, environment, "stopped", row.Reason, row.CheckedAt);
-            _log($"external apps: {app.ExternalId} {environment}: {row.Reason} " + (stopped.Ok ? "It was stopped." : $"It was not stopped: {stopped.Log}"));
+            _log($"external apps: {app.ExternalId} {environment}: {row.Reason}{(usedKb is { } kb ? $" At least {kb / 1024} MB were counted." : "")} " + (stopped.Ok ? "It was stopped." : $"It was not stopped: {stopped.Log}"));
         }
         finally { End(app, environment, work); }
     }

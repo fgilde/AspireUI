@@ -35,7 +35,7 @@ public class ExternalAppStore
                 log TEXT NOT NULL, image TEXT, error TEXT, created_at TEXT NOT NULL, finished_at TEXT, PRIMARY KEY (app_id, revision));
             CREATE TABLE IF NOT EXISTS external_environments (app_id TEXT NOT NULL, name TEXT NOT NULL, revision TEXT NOT NULL,
                 state TEXT NOT NULL, reason TEXT, host_port INTEGER NOT NULL, gateway_key_ref TEXT NOT NULL, spec TEXT NOT NULL,
-                wanted INTEGER NOT NULL, checked_at TEXT, good TEXT, over_mb INTEGER, PRIMARY KEY (app_id, name));
+                wanted INTEGER NOT NULL, checked_at TEXT, good TEXT, over_mb INTEGER, note TEXT, PRIMARY KEY (app_id, name));
             CREATE TABLE IF NOT EXISTS external_removed (app_id TEXT NOT NULL, name TEXT NOT NULL, external_id TEXT NOT NULL,
                 removed_at TEXT NOT NULL, over_mb INTEGER, PRIMARY KEY (app_id, name));
             """);
@@ -43,6 +43,7 @@ public class ExternalAppStore
         AddColumn("external_tokens", "seeded", "INTEGER NOT NULL DEFAULT 0");
         AddColumn("external_environments", "good", "TEXT");
         AddColumn("external_environments", "over_mb", "INTEGER");
+        AddColumn("external_environments", "note", "TEXT");
     }
 
     private void AddColumn(string table, string name, string type)
@@ -312,10 +313,10 @@ public class ExternalAppStore
             {
                 Spec = Kept(environment.Spec), Good = environment.Good is { } good ? good with { Spec = Kept(good.Spec) } : null,
             };
-            Execute($"INSERT OR REPLACE INTO external_environments ({EnvironmentColumns}) VALUES ($a,$n,$r,$s,$w,$p,$g,$d,$y,$c,$l,$o)",
+            Execute($"INSERT OR REPLACE INTO external_environments ({EnvironmentColumns}) VALUES ($a,$n,$r,$s,$w,$p,$g,$d,$y,$c,$l,$o,$t)",
                 ("$a", saved.AppId), ("$n", saved.Name), ("$r", saved.Revision), ("$s", saved.State), ("$w", saved.Reason),
                 ("$p", saved.HostPort), ("$g", saved.GatewayKeyRef), ("$d", ToJson(saved.Spec)), ("$y", saved.Wanted ? 1 : 0),
-                ("$c", saved.CheckedAt), ("$l", saved.Good is null ? null : ToJson(saved.Good)), ("$o", saved.OverMb));
+                ("$c", saved.CheckedAt), ("$l", saved.Good is null ? null : ToJson(saved.Good)), ("$o", saved.OverMb), ("$t", saved.Note));
             if (before is not null) Forget(References(before).Except(References(saved)));
             return saved;
         }
@@ -324,6 +325,10 @@ public class ExternalAppStore
     public void SetState(string appId, string name, string state, string? reason, string? checkedAt) =>
         Execute("UPDATE external_environments SET state=$s, reason=$w, checked_at=$c WHERE app_id=$a AND name=$n",
             ("$a", appId), ("$n", name), ("$s", state), ("$w", reason), ("$c", checkedAt));
+
+    /// <summary>What is to be known of an environment and changes nothing; null when there is nothing.</summary>
+    public void SetNote(string appId, string name, string? note) =>
+        Execute("UPDATE external_environments SET note=$t WHERE app_id=$a AND name=$n", ("$a", appId), ("$n", name), ("$t", note));
 
     /// <param name="data">Its data went too. Otherwise the limit it was over stays known.</param>
     public void DeleteEnvironment(string appId, string name, bool data)
@@ -381,7 +386,7 @@ public class ExternalAppStore
     private const string TokenColumns = "id,name,prefix,created_at,last_used,limits,private_origins,target_id";
     private const string AppColumns = "id,token_id,external_id,name,owner,labels,keep";
     private const string BuildColumns = "app_id,revision,state,log,image,error,created_at,finished_at";
-    private const string EnvironmentColumns = "app_id,name,revision,state,reason,host_port,gateway_key_ref,spec,wanted,checked_at,good,over_mb";
+    private const string EnvironmentColumns = "app_id,name,revision,state,reason,host_port,gateway_key_ref,spec,wanted,checked_at,good,over_mb,note";
 
     private static ExternalToken ReadToken(SqliteDataReader r) => new(r.GetString(0), r.GetString(1), r.GetString(2),
         r.GetString(3), Text(r, 4), FromJson<ExternalAppLimits>(r.GetString(5)), FromJson<List<string>>(r.GetString(6)), Text(r, 7));
@@ -394,7 +399,7 @@ public class ExternalAppStore
 
     private static ExternalEnvironment ReadEnvironment(SqliteDataReader r) => new(r.GetString(0), r.GetString(1), r.GetString(2),
         r.GetString(3), Text(r, 4), r.GetInt32(5), r.GetString(6), FromJson<ExternalDeploy>(r.GetString(7)), r.GetInt32(8) != 0, Text(r, 9),
-        Text(r, 10) is { } good ? FromJson<ExternalGood>(good) : null, r.IsDBNull(11) ? null : r.GetInt32(11));
+        Text(r, 10) is { } good ? FromJson<ExternalGood>(good) : null, r.IsDBNull(11) ? null : r.GetInt32(11), Text(r, 12));
 
     private static string? Text(SqliteDataReader r, int column) => r.IsDBNull(column) ? null : r.GetString(column);
     private static string ToJson<T>(T value) => JsonSerializer.Serialize(value, Json);
