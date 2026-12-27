@@ -100,7 +100,7 @@ The application sends the token in the header `X-AspireUI-Token`:
 | `GET /api/external/apps` | Its apps, with their environments and the state of their builds |
 | `GET /api/external/apps/{externalId}` | One of them |
 | `PUT /api/external/apps/{externalId}` | Creates or replaces an app: `{ "name", "owner", "labels", "keep" }`, where `keep` lists the revisions whose image stays |
-| `DELETE /api/external/apps/{externalId}` | Removes it with its images and its build cache; `204` also when it is gone already |
+| `DELETE /api/external/apps/{externalId}` | Removes it with its images and its build cache; `204` also when it is gone already, `503` when the Docker host did not remove everything: the app is kept, delete it again later |
 | `POST /api/external/apps/{externalId}/builds/{revision}` | Builds the ZIP archive in the body (`application/zip`); `202` with the build |
 | `GET /api/external/apps/{externalId}/builds/{revision}` | State, error and log of a build; `?tail=100` for the last lines of the log only |
 
@@ -135,9 +135,11 @@ tool that ignores these variables has no network. Base images come from public r
 does not get the registry sign-ins of the server. A `# syntax=` line may name `docker/dockerfile` and no
 other image.
 
-How far this holds: builds run in a builder without root rights on the host. It is not a privileged
-container, it has neither the Docker socket nor a folder of the host, and each step runs in namespaces of its
-own. For that the container does without Docker's seccomp and AppArmor profiles, as BuildKit requires, so a
+How far this holds: this section describes how the builder and its network are set up. That they keep a
+hostile build in has not been verified on a Docker host yet, so do not build sources of people you do not
+trust with it for now. The builder is started as a user without root rights and not as a privileged
+container, it gets neither the Docker socket nor a folder of the host, and each step is meant to run in
+namespaces of its own, which depends on what the Docker host allows. For that the container does without Docker's seccomp and AppArmor profiles, as BuildKit requires, so a
 hole in the kernel of the host is what stands between a hostile `Dockerfile` and the host. For people you do
 not know, use a Docker host of its own as the `target` of the token. Two more limits are worth knowing: what a
 step writes to the disk of the Docker host while it runs is limited by the time only, and a Docker host with

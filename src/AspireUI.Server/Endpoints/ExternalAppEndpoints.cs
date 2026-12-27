@@ -108,7 +108,9 @@ public static class ExternalAppEndpoints
             if (store.Find(Token(ctx).Id, externalId) is { } found)
             {
                 NameInAudit(ctx, found);
-                await Remove(store, builder, found);
+                if (!await Remove(store, builder, found))
+                    return Error(StatusCodes.Status503ServiceUnavailable, "external.not_ready",
+                        "The Docker host did not remove everything of this app. The app is kept; delete it again later.");
             }
             return Results.NoContent();
         });
@@ -149,11 +151,12 @@ public static class ExternalAppEndpoints
         api.Map("/{**rest}", (HttpContext _) => NotFound());
     }
 
-    /// <summary>Everything an app has: what is on the Docker host first, then its records.</summary>
-    private static async Task Remove(ExternalAppStore store, ExternalAppBuilder builder, ExternalApp app)
+    /// <summary>Everything an app has: what is on the Docker host first, then its records. False, and the records stay, when the host kept something.</summary>
+    private static async Task<bool> Remove(ExternalAppStore store, ExternalAppBuilder builder, ExternalApp app)
     {
-        await builder.Remove(app);
+        if (!await builder.Remove(app)) return false;
         store.DeleteApp(app.Id);
+        return true;
     }
 
     // Without our own id and the name of the image, which are nobody's business outside.

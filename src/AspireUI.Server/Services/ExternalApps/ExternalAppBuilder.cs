@@ -38,6 +38,7 @@ public class ExternalAppBuilder
     ];
 
     public const string Restarted = "AspireUI was restarted. Build again.";
+    private const string Stopped = "The build was stopped, because its app is to be removed.";
 
     private const int Megabyte = 1024 * 1024;
     private const int LogLength = 200 * 1024;
@@ -71,6 +72,7 @@ public class ExternalAppBuilder
         access_log none
         cache_log /dev/null
         pid_filename none
+        pinger_enable off
         coredump_dir /tmp
         max_filedescriptors 4096
         visible_hostname proxy
@@ -269,8 +271,12 @@ public class ExternalAppBuilder
         Discard(_root);
     }
 
-    /// <summary>Ends the builds of an app and removes what they left: builder, proxy, network, cache, images and folder.</summary>
-    public async Task Remove(ExternalApp app)
+    /// <summary>
+    /// Ends the builds of an app and removes what they left: builder, proxy, network, cache, images and folder.
+    /// False when something may still be on the Docker host: the app's records have to stay then, nothing else
+    /// names what is left. What is gone already is no failure.
+    /// </summary>
+    public async Task<bool> Remove(ExternalApp app)
     {
         List<Job> running;
         lock (_gate)
@@ -279,7 +285,7 @@ public class ExternalAppBuilder
             running = [.. _jobs.Where(j => j.App.Id == app.Id && j.Started)];
         }
         foreach (var job in running) await job.Done.Task;   // it removes its containers itself, and would make new ones behind our back
-        await Task.Run(() => RemoveAll(app));
+        return await Task.Run(() => RemoveAll(app));
     }
 
     private void Next(Action work) =>
@@ -295,8 +301,13 @@ public class ExternalAppBuilder
         {
             lock (_gate)
             {
-                if (job.Stop.IsCancellationRequested) return;
-                job.Started = true;
+                job.Started = !job.Stop.IsCancellationRequested;
+            }
+            if (!job.Started)
+            {
+                // The app may still be there, when its removal failed: then this revision can be built again.
+                _store.SaveBuild(job.Build with { State = "failed", Error = Stopped, FinishedAt = Now() });
+                return;
             }
             job.Build = job.Build with { State = "running" };
             if (!_store.SaveBuild(job.Build)) return;
@@ -346,7 +357,7 @@ public class ExternalAppBuilder
         string NotStarted(string what, DeployResult result)
         {
             _log($"external apps: build {names.Base}: {what}: {result.Log}");
-            return stop.IsCancellationRequested ? "The app was deleted." : "The builder could not be started on the Docker host.";
+            return stop.IsCancellationRequested ? Stopped : "The builder could not be started on the Docker host.";
         }
 
         // Without the settings of whoever runs this server: they hold the sign-ins to registries, and a FROM of a
@@ -398,11 +409,13 @@ public class ExternalAppBuilder
                 "--label", $"{Label}={job.App.Id}", "--build-arg", "HTTP_PROXY=" + proxy, "--build-arg", "HTTPS_PROXY=" + proxy,
                 "-t", image, job.Directory,
             ]);
-            if (stop.IsCancellationRequested) return "The app was deleted.";
+            // Read once: the time goes on while the cache is cleaned up, and that is not the build's.
+            var late = !built.Ok && time.IsCancellationRequested;
+            if (stop.IsCancellationRequested) return Stopped;
             // BuildKit cleans up a minute after a build, and by then this one is gone.
-            small = !time.IsCancellationRequested
+            small = !late
                 && Run(target, stop, "exec", names.Builder, "buildctl", "prune", "--keep-storage", "2000").Ok;
-            if (time.IsCancellationRequested) return $"The build took longer than the {limits.BuildMinutes} minutes this token allows.";
+            if (late) return $"The build took longer than the {limits.BuildMinutes} minutes this token allows.";
             if (!built.Ok)
             {
                 lock (other) _log($"external apps: build {names.Base}: {string.Join(" | ", other)} {built.Log}");
@@ -432,12 +445,14 @@ public class ExternalAppBuilder
         var network = Run(target, stop, "network", "create", "--internal", "--ipv6=false", "--opt", ExternalAppProbe.IsolatedNetwork, "--label", label, names.Network);
         if (!network.Ok) return ("network", network);
 
-        var squid = Run(target, stop, "run", "--detach", "--name", names.Proxy, "--label", label,
-            "--network", "name=" + names.Network, "--network", "name=bridge",
+        // In three steps: docker takes no network of our own together with "bridge" in one command.
+        var squid = Run(target, stop, "create", "--name", names.Proxy, "--label", label, "--network", names.Network,
             "--user", "proxy", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", "/tmp:size=16m",
             "--memory", "256m", "--memory-swap", "256m", "--pids-limit", "64", "--ulimit", "nofile=4096:4096",
             "--env", "CONFIG=" + ProxyConfig.ReplaceLineEndings("\n"), "--entrypoint", "sh", ProxyImage,
-            "-c", "printf '%s\\n' \"$CONFIG\" > /tmp/squid.conf && exec squid -N -d 1 -f /tmp/squid.conf");
+            "-c", "printf '%s\\n' \"$CONFIG\" > /tmp/squid.conf && exec /usr/sbin/squid-gnutls -N -d 1 -f /tmp/squid.conf");
+        if (squid.Ok) squid = Run(target, stop, "network", "connect", "bridge", names.Proxy);
+        if (squid.Ok) squid = Run(target, stop, "start", names.Proxy);
         if (!squid.Ok) return ("proxy", squid);
         var found = Run(target, stop, "container", "inspect", "--format", $"{{{{(index .NetworkSettings.Networks \"{names.Network}\").IPAddress}}}}", names.Proxy);
         if (!found.Ok || !IPAddress.TryParse(found.Log.Trim(), out var address)) return ("address of the proxy", found);
@@ -460,28 +475,38 @@ public class ExternalAppBuilder
 
     // Nothing of a builder stands around between two builds but its cache. Stopped containers would keep a
     // network each, and docker has addresses for some thirty.
-    private void StopBuilder(DeployTarget target, Names names)
+    private bool StopBuilder(DeployTarget target, Names names) =>
+        Clean(target, names, "rm", "--force", "--volumes", names.Builder, names.Proxy)
+        & Clean(target, names, "network", "rm", "--force", names.Network);
+
+    private bool Clean(DeployTarget target, Names names, params string[] argv)
     {
-        foreach (var argv in new string[][] { ["rm", "--force", "--volumes", names.Builder, names.Proxy], ["network", "rm", "--force", names.Network] })
-            if (Run(target, default, argv) is { Ok: false } left) _log($"external apps: {names.Base}: {argv[0]} left something behind: {left.Log}");
+        var result = Run(target, default, argv);
+        if (!result.Ok) _log($"external apps: {names.Base}: {argv[0]} left something behind: {result.Log}");
+        return result.Ok;
     }
 
-    private void RemoveAll(ExternalApp app)
+    private bool RemoveAll(ExternalApp app)
     {
-        if (_targets(_store.FindToken(app.TokenId)?.TargetId) is { } target)
-        {
-            var names = new Names(app.Id, _prefix);
-            StopBuilder(target, names);
-            var images = Run(target, default, "image", "ls", "--quiet", "--filter", $"label={Label}={app.Id}");
-            var ids = images.Log.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Distinct().ToArray();
-            foreach (var left in new[]
-                {
-                    Run(target, default, "volume", "rm", "--force", names.Cache), images,
-                    images.Ok && ids.Length > 0 ? Run(target, default, ["image", "rm", "--force", .. ids]) : images,
-                }.Where(r => !r.Ok).Distinct())
-                _log($"external apps: {names.Base}: not everything of a deleted app could be removed: {left.Log}");
-        }
         Discard(Path.Combine(_root, app.Id));
+        var names = new Names(app.Id, _prefix);
+        if (_targets(_store.FindToken(app.TokenId)?.TargetId) is not { } target)
+        {
+            _log($"external apps: {names.Base}: its Docker host does not exist any more, nothing was removed there");
+            return false;
+        }
+        // Asked first and for a short time only: somebody waits, and a host that does not answer this removes nothing.
+        using var brief = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var images = Run(target, brief.Token, "image", "ls", "--quiet", "--filter", $"label={Label}={app.Id}");
+        if (!images.Ok)
+        {
+            _log($"external apps: {names.Base}: nothing was removed: {images.Log}");
+            return false;
+        }
+        var ids = images.Log.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Distinct().ToArray();
+        return StopBuilder(target, names)
+            & Clean(target, names, "volume", "rm", "--force", names.Cache)
+            & (ids.Length == 0 || Clean(target, names, ["image", "rm", "--force", .. ids]));
     }
 
     // The images that can still be asked for stay: of an environment, of the revisions to keep, and the newest good ones.

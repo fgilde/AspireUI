@@ -26,14 +26,24 @@ public class ExternalAppBuildTests
             ["image ls"] = new(true, "id1\nid2\nid1"),
         };
 
+        public Action<string[]> Before { get; set; } = _ => { };
+
         /// <summary>The build itself: gets the lines it writes and the token that kills it.</summary>
         public Func<string[], Action<string>, CancellationToken, DeployResult> Build { get; set; } = (_, _, _) => new(true, "");
+
+        public bool Unreachable { get; set; }
 
         public IEnumerable<string> Lines => Runs.Select(r => string.Join(' ', r.Argv));
 
         public DeployResult Run(DeployTarget target, IReadOnlyDictionary<string, string> env, Action<string>? line, CancellationToken stop, string[] argv)
         {
             Runs.Enqueue((argv, env));
+            // As the CLI does (cli/command/container/opts.go).
+            var networks = After(argv, "--network").Select(n => n.Replace("name=", "")).ToList();
+            if (networks.Contains("bridge") && networks.Count > 1)
+                return new(false, "conflicting options: cannot attach both user-defined and non-user-defined network-modes");
+            Before(argv);
+            if (Unreachable) return new(false, "Cannot connect to the Docker daemon at tcp://10.1.2.3:2376");
             if (argv is ["buildx", "build", ..]) return Build(argv, line!, stop);
             return Answers.GetValueOrDefault($"{argv[0]} {argv[1]}") ?? new(true, "");
         }
@@ -185,7 +195,7 @@ public class ExternalAppBuildTests
         Assert.Equal(7, seen.Length);
         Assert.NotEmpty(bench.Docker.Runs);
         Assert.All(bench.Docker.Runs, r => Assert.DoesNotContain(r.Argv, a => Regex.IsMatch(a, @"(^|[\s/])(compose|aspire|dotnet)(\s|$)")));
-        Assert.All(bench.Docker.Runs, r => Assert.Contains(r.Argv[0], new[] { "context", "network", "run", "container", "exec", "buildx", "rm", "image" }));
+        Assert.All(bench.Docker.Runs, r => Assert.Contains(r.Argv[0], new[] { "context", "network", "create", "start", "run", "container", "exec", "buildx", "rm", "image" }));
         await Until(() => !Directory.Exists(directory));
     }
 
@@ -215,6 +225,112 @@ public class ExternalAppBuildTests
         Assert.StartsWith(bench.Root, env["DOCKER_CONFIG"]);
         Assert.Equal(("0", "0", "1"), (env["BUILDX_GIT_INFO"], env["BUILDX_GIT_LABELS"], env["BUILDKIT_NO_CLIENT_TOKEN"]));
         Assert.Equal("tcp://10.1.2.3:2376", env["DOCKER_HOST"]);
+    }
+
+    // docker refuses both networks in one command, and the pinned image has no program named "squid".
+    [Fact]
+    public async Task The_proxy_is_made_in_the_isolated_network_then_connected_then_started()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        bench.Enqueue(app, Revision('a'));
+        Assert.Equal("succeeded", (await bench.Ended(app, Revision('a'))).State);
+
+        var name = $"axtest-{app.Id[..12]}";
+        var runs = bench.Docker.Runs.Select(r => r.Argv).ToList();
+        var create = runs.FindIndex(a => a.Contains(ExternalAppBuilder.ProxyImage));
+        Assert.Equal("create", runs[create][0]);
+        Assert.Equal([name + "-build"], After(runs[create], "--network"));
+        Assert.Equal(["network", "connect", "bridge", name + "-proxy"], runs[create + 1]);
+        Assert.Equal(["start", name + "-proxy"], runs[create + 2]);
+        Assert.Equal(["container", "inspect"], runs[create + 3][..2]);   // it has an address only once it runs
+
+        Assert.EndsWith("exec /usr/sbin/squid-gnutls -N -d 1 -f /tmp/squid.conf", runs[create][^1]);
+        var config = Assert.Single(After(runs[create], "--env"));
+        Assert.Contains("\npinger_enable off\n", config);
+    }
+
+    [Theory]
+    [InlineData("network connect")]
+    [InlineData("start")]
+    public async Task A_proxy_that_does_not_start_is_no_build(string step)
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        bench.Docker.Answers[step == "start" ? $"start axtest-{app.Id[..12]}-proxy" : step] = new(false, "no");
+
+        bench.Enqueue(app, Revision('a'));
+
+        Assert.Equal("The builder could not be started on the Docker host.", (await bench.Ended(app, Revision('a'))).Error);
+        Assert.DoesNotContain(bench.Docker.Lines, l => l.StartsWith("buildx build"));
+    }
+
+    // The clean-up of the cache comes after the build and is not on its time.
+    [Fact]
+    public async Task A_build_that_ended_in_time_is_good_however_long_the_cleaning_takes()
+    {
+        using var bench = new Bench(new ExternalAppLimits(BuildMinutes: 1));   // 300 ms here
+        var app = bench.App();
+        bench.Docker.Before = argv => { if (argv.Contains("prune")) Thread.Sleep(900); };
+
+        bench.Enqueue(app, Revision('a'));
+        var build = await bench.Ended(app, Revision('a'));
+
+        Assert.Equal(("succeeded", null), (build.State, build.Error));
+        Assert.DoesNotContain(bench.Docker.Lines, l => l.StartsWith("image rm") || l.StartsWith("volume rm"));
+    }
+
+    // Each of them alone: what one command leaves is as forgotten as what all of them leave.
+    [Theory]
+    [InlineData("image ls")]
+    [InlineData("rm --force")]
+    [InlineData("network rm")]
+    [InlineData("volume rm")]
+    [InlineData("image rm")]
+    public async Task A_removal_that_left_something_says_so(string failing)
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        var good = bench.Docker.Answers.GetValueOrDefault(failing) ?? new(true, "");
+        bench.Docker.Answers[failing] = new(false, "Cannot connect to the Docker daemon");
+        Assert.False(await bench.Builder.Remove(app));
+
+        bench.Docker.Answers[failing] = good;
+        Assert.True(await bench.Builder.Remove(app));
+    }
+
+    [Fact]
+    public async Task A_removal_without_its_docker_host_says_so()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        var builder = new ExternalAppBuilder(bench.Store, _ => null, bench.Docker.Run, Path.Combine(bench.Root, "other"), "axtest-", log: bench.Log.Enqueue);
+
+        Assert.False(await builder.Remove(app));
+        Assert.Empty(bench.Docker.Runs);
+        Assert.Contains(bench.Log, l => l.Contains("does not exist any more"));
+    }
+
+    // The app stays when its removal failed, so a build that only waited must not stay "queued" for ever.
+    [Fact]
+    public async Task A_waiting_build_of_an_app_that_could_not_be_removed_can_be_sent_again()
+    {
+        using var bench = new Bench();
+        var (first, app) = (bench.App("first"), bench.App());
+        using var go = new ManualResetEventSlim();
+        using var started = new ManualResetEventSlim();
+        bench.Docker.Build = (_, _, _) => { started.Set(); go.Wait(TimeSpan.FromSeconds(20)); return new(true, ""); };
+        bench.Enqueue(first, Revision('a'));
+        bench.Enqueue(app, Revision('a'));
+        Assert.True(started.Wait(TimeSpan.FromSeconds(20)));
+        bench.Docker.Answers["volume rm"] = new(false, "no");
+
+        Assert.False(await bench.Builder.Remove(app));
+        go.Set();
+
+        Assert.Equal("failed", (await bench.Ended(app, Revision('a'))).State);
+        Assert.Equal("queued", bench.Enqueue(app, Revision('a'))!.State);
+        await Until(() => bench.Store.GetBuild(app.Id, Revision('a'))!.State == "succeeded");
     }
 
     private static List<string> After(string[] argv, string option) => [.. argv.Zip(argv.Skip(1)).Where(p => p.First == option).Select(p => p.Second)];
@@ -614,6 +730,34 @@ public class ExternalAppBuildEndpointTests(ExternalAppFactory f) : IClassFixture
         Assert.Equal(HttpStatusCode.NoContent, (await client.DeleteAsync("/api/external/apps/app-1")).StatusCode);
         Assert.Contains($"volume rm --force axtest-{id[..12]}-cache", f.Builds.Lines);
         await Expect(HttpStatusCode.NotFound, await client.GetAsync(route + Revision));
+    }
+
+    [Fact]
+    public async Task An_app_is_kept_until_its_docker_host_removed_everything()
+    {
+        var (token, client) = Caller();
+        (await client.PutAsJsonAsync("/api/external/apps/app-1", new { name = "Orders", owner = "kim" })).EnsureSuccessStatusCode();
+        var store = f.Services.GetRequiredService<ExternalAppStore>();
+        var id = store.Find(token.Id, "app-1")!.Id;
+        store.SaveBuild(new(id, Revision, "succeeded", "log", "image", null, "now", "now"));
+
+        f.Builds.Unreachable = true;
+        try
+        {
+            var answer = await Expect(HttpStatusCode.ServiceUnavailable, await client.DeleteAsync("/api/external/apps/app-1"));
+            Assert.Equal("external.not_ready", answer.GetProperty("code").GetString());
+            Assert.DoesNotContain("10.1.2.3", answer.GetRawText());
+            Assert.NotNull(store.Find(token.Id, "app-1"));
+            Assert.Single(store.ListBuilds(id));
+        }
+        finally { f.Builds.Unreachable = false; }
+
+        Assert.Equal(HttpStatusCode.NoContent, (await client.DeleteAsync("/api/external/apps/app-1")).StatusCode);
+        Assert.Null(store.Find(token.Id, "app-1"));
+        Assert.Empty(store.ListBuilds(id));
+        Assert.Contains($"volume rm --force axtest-{id[..12]}-cache", f.Builds.Lines);
+        Assert.Contains("image rm --force id1 id2", f.Builds.Lines);
+        Assert.Equal(HttpStatusCode.NoContent, (await client.DeleteAsync("/api/external/apps/app-1")).StatusCode);
     }
 
     [Fact]
