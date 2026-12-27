@@ -109,9 +109,15 @@ public class ExternalAppService
         try
         {
             var before = _store.GetEnvironment(app.Id, environment);
-            // Only a version that answered once is one to go back to.
-            var previous = before is { CheckedAt: not null } && Values(before) is { } values
-                ? before with { Spec = before.Spec with { Env = values } } : null;
+            // Only a version that answered once is one to go back to. The row keeps it until another one has answered,
+            // whatever ends this deploy.
+            var previous = before switch
+            {
+                { CheckedAt: not null } => before with { Good = null },
+                { Good: { } good } => before with { Spec = good.Spec, Revision = good.Spec.Revision, CheckedAt = good.CheckedAt, Good = null },
+                _ => null,
+            };
+            if (previous is not null && Values(previous) is null) previous = null;
             var stopped = before is { Wanted: false } && before.Spec.Revision == deploy.Revision;
             var key = before is not null && _store.Reveal(before.GatewayKeyRef) is not null ? before.GatewayKeyRef
                 : _store.Keep(Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)), "external app gateway");
@@ -120,12 +126,13 @@ public class ExternalAppService
             lock (_ports)
             {
                 row = new(app.Id, environment, previous?.Revision ?? deploy.Revision, stopped ? "stopped" : "deploying", null,
-                    before?.HostPort ?? FreePort(target, used), key, deploy, !stopped, null);
+                    before?.HostPort ?? FreePort(target, used), key, deploy, !stopped, null,
+                    previous is null ? null : new(previous.Spec, previous.CheckedAt!));
                 try { row = _store.SaveEnvironment(row); }
                 catch (InvalidOperationException) { throw Missing(); }   // deleted a moment ago
             }
             if (stopped) End(app, environment, work);
-            else InBackground(app, environment, work, () => Bring(target, app, row, previous, work.Stop.Token));
+            else InBackground(target, app, environment, work, () => Bring(target, app, row, previous, work.Stop.Token));
             return row;
         }
         catch { End(app, environment, work); throw; }
@@ -140,7 +147,7 @@ public class ExternalAppService
             var row = _store.GetEnvironment(app.Id, environment) ?? throw Missing();
             RequireImage(app, row.Spec.Revision);
             row = _store.SaveEnvironment(row with { Wanted = true, State = "deploying", Reason = null });
-            InBackground(app, environment, work, () => Bring(target, app, row, null, work.Stop.Token));
+            InBackground(target, app, environment, work, () => Bring(target, app, row, null, work.Stop.Token));
         }
         catch { End(app, environment, work); throw; }
     }
@@ -152,7 +159,7 @@ public class ExternalAppService
         if (stop.IsCancellationRequested) return;   // whoever ended it says what the environment is now
         if (problem is null)
         {
-            _store.SaveEnvironment(row with { Revision = row.Spec.Revision, State = "running", CheckedAt = Now() });
+            _store.SaveEnvironment(row with { Revision = row.Spec.Revision, State = "running", CheckedAt = Now(), Good = null });
             return;
         }
         if (previous is null)
@@ -218,7 +225,7 @@ public class ExternalAppService
     {
         foreach (var app in _store.ListAllApps())
             foreach (var row in _store.ListEnvironments(app.Id).Where(e => e.State == "deploying"))
-                _store.SetState(app.Id, row.Name, "failed", Restarted, null);
+                _store.SetState(app.Id, row.Name, "failed", Restarted, row.CheckedAt);
     }
 
     // ---- stop, remove, logs
@@ -321,7 +328,8 @@ public class ExternalAppService
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { result = new(false, e.Message); }
         lock (lines)
         {
-            if (!result.Ok) _log($"external apps: no log of {Project(app, row.Name)}: {string.Join(" | ", lines.TakeLast(5))} {result.Log}");
+            // Not the lines: they are the app's own and may hold its secrets.
+            if (!result.Ok) _log($"external apps: no log of {Project(app, row.Name)}: {(result.Log.Length > 0 ? result.Log : "the command failed")}");
             var log = string.Join('\n', lines.TakeLast(tail));
             return (result.Ok, log.Length > LogLength ? log[^LogLength..] : log);
         }
@@ -352,13 +360,21 @@ public class ExternalAppService
         work.Done.TrySetResult();
     }
 
-    private void InBackground(ExternalApp app, string environment, Work work, Action what) => Task.Factory.StartNew(() =>
+    private void InBackground(DeployTarget target, ExternalApp app, string environment, Work work, Action what) => Task.Factory.StartNew(() =>
     {
         try { what(); }
         catch (Exception e)
         {
             _log($"external apps: {Project(app, environment)}: {e.Message}");
-            try { _store.SetState(app.Id, environment, "failed", "It could not be started on this server.", null); }
+            DeployResult stopped;
+            try { stopped = Compose(target, Project(app, environment), ExternalAppBuilder.CleanTime, default, "stop", "--timeout", "5"); }
+            catch (Exception again) { stopped = new(false, again.Message); }
+            try
+            {
+                if (!stopped.Ok) _log($"external apps: {Project(app, environment)} was not stopped: {stopped.Log}");
+                _store.SetState(app.Id, environment, "failed", "It could not be started on this server."
+                    + (stopped.Ok ? "" : " It could not be stopped either and may still run."), _store.GetEnvironment(app.Id, environment)?.CheckedAt);
+            }
             catch (Exception again) { _log($"external apps: {Project(app, environment)}: {again.Message}"); }
         }
         finally { End(app, environment, work); }
@@ -414,6 +430,10 @@ public class ExternalAppService
 
     private static string Without(IEnumerable<string> secrets, string text) =>
         secrets.Where(s => s.Length > 3).OrderByDescending(s => s.Length).Aggregate(text, (t, s) => t.Replace(s, "***"));
+
+    /// <summary>What is taken on a Docker host: what it publishes, and the ports of stacks that are stopped there.</summary>
+    public static IEnumerable<int> UsedPorts(DeployTarget target, IEnumerable<int> published, IEnumerable<Deployment> stacks) =>
+        published.Concat(stacks.Where(d => d.Target == target.Id).SelectMany(d => d.Ports ?? []).Select(p => p.Host));
 
     private int FreePort(DeployTarget target, HashSet<int> used)
     {

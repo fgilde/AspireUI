@@ -25,9 +25,10 @@ public static class ExternalAppCompose
 
     /// <summary>
     /// Lets nothing in and nothing out. 503, as when the app does not answer: what waits for the app is not misled.
-    /// maxconn, because without one HAProxy takes memory for as many connections as the host allows files.
+    /// maxconn, because without one HAProxy takes memory for as many connections as the host allows files; nbthread,
+    /// because without one it starts a thread for each CPU, and it may have 64 processes only.
     /// </summary>
-    public const string ClosedGateway = "global\n  maxconn 512\ndefaults\n  mode http\n  timeout connect 5s\n  timeout client 30s\n"
+    public const string ClosedGateway = "global\n  maxconn 512\n  nbthread 1\ndefaults\n  mode http\n  timeout connect 5s\n  timeout client 30s\n"
         + "  timeout server 30s\nfrontend closed\n  bind :8080\n  http-request deny deny_status 503\n";
 
     public static bool IsVariable(string name) => Regex.IsMatch(name, @"\A[A-Za-z_][A-Za-z0-9_]{0,127}\z") && !IsOurs(name);
@@ -57,10 +58,12 @@ public static class ExternalAppCompose
         var runtime = input.Runtime is { } name ? $"\n    runtime: {Text(name)}" : "";
         // The volume with "nocopy": otherwise docker fills an empty one from the image at the first start, and gives
         // it the owner of the folder there, which is mostly root. The app could not write to it.
+        // The image is only ever a local one: no registry is asked for it when it is missing.
         return $$"""
             services:
               app:
                 image: {{Text(input.Image)}}
+                pull_policy: never
                 user: "10001:10001"
                 read_only: true
                 cap_drop: [ALL]
@@ -83,6 +86,7 @@ public static class ExternalAppCompose
                 image: {{Text(GatewayImage)}}
                 cap_drop: [ALL]
                 security_opt: ["no-new-privileges:true"]
+                cpus: 1
                 mem_limit: 64m
                 pids_limit: 64
                 configs: [{ source: gateway, target: /usr/local/etc/haproxy/haproxy.cfg }]

@@ -34,11 +34,17 @@ public class ExternalAppStore
                 log TEXT NOT NULL, image TEXT, error TEXT, created_at TEXT NOT NULL, finished_at TEXT, PRIMARY KEY (app_id, revision));
             CREATE TABLE IF NOT EXISTS external_environments (app_id TEXT NOT NULL, name TEXT NOT NULL, revision TEXT NOT NULL,
                 state TEXT NOT NULL, reason TEXT, host_port INTEGER NOT NULL, gateway_key_ref TEXT NOT NULL, spec TEXT NOT NULL,
-                wanted INTEGER NOT NULL, checked_at TEXT, PRIMARY KEY (app_id, name));
+                wanted INTEGER NOT NULL, checked_at TEXT, good TEXT, PRIMARY KEY (app_id, name));
             """);
         // Tables made by an earlier build have no such column yet.
-        if (Query("SELECT 1 FROM pragma_table_info('external_tokens') WHERE name='seeded'", r => r.GetInt32(0)).Count == 0)
-            Execute("ALTER TABLE external_tokens ADD COLUMN seeded INTEGER NOT NULL DEFAULT 0");
+        AddColumn("external_tokens", "seeded", "INTEGER NOT NULL DEFAULT 0");
+        AddColumn("external_environments", "good", "TEXT");
+    }
+
+    private void AddColumn(string table, string name, string type)
+    {
+        if (Query($"SELECT 1 FROM pragma_table_info('{table}') WHERE name='{name}'", r => r.GetInt32(0)).Count == 0)
+            Execute($"ALTER TABLE {table} ADD COLUMN {name} {type}");
     }
 
     // ---- names. \z and not $, which would let a trailing line break through.
@@ -260,7 +266,7 @@ public class ExternalAppStore
         Query($"SELECT {EnvironmentColumns} FROM external_environments WHERE app_id=$a ORDER BY name", ReadEnvironment, ("$a", appId));
 
     /// <summary>
-    /// Keeps the values of <c>Spec.Env</c> as secrets and writes their references into the row; returns
+    /// Keeps the values of <c>Spec.Env</c> (and of <c>Good</c>) as secrets and writes their references into the row; returns
     /// what the row holds. A reference that is in the row for the same name already stays as it is, so
     /// an environment that was read can be saved again. To change only the state use
     /// <see cref="SetState"/>: a copy read before another deploy holds references that are gone.
@@ -277,14 +283,19 @@ public class ExternalAppStore
             if (Query("SELECT 1 FROM external_apps WHERE id=$i", r => r.GetInt32(0), ("$i", environment.AppId)).Count == 0)
                 throw new InvalidOperationException("The app of the environment does not exist.");
             var before = GetEnvironment(environment.AppId, environment.Name);
-            var known = before?.Spec.Env ?? new Dictionary<string, string>();
-            var env = environment.Spec.Env.ToDictionary(e => e.Key,
-                e => known.TryGetValue(e.Key, out var reference) && reference == e.Value ? reference : Keep(e.Value, "external app environment"));
-            var saved = environment with { Spec = environment.Spec with { Env = env } };
-            Execute($"INSERT OR REPLACE INTO external_environments ({EnvironmentColumns}) VALUES ($a,$n,$r,$s,$w,$p,$g,$d,$y,$c)",
+            HashSet<KeyValuePair<string, string>> known = before is null ? [] : [.. Specs(before).SelectMany(s => s.Env)];
+            ExternalDeploy Kept(ExternalDeploy spec) => spec with
+            {
+                Env = spec.Env.ToDictionary(e => e.Key, e => known.Contains(e) ? e.Value : Keep(e.Value, "external app environment")),
+            };
+            var saved = environment with
+            {
+                Spec = Kept(environment.Spec), Good = environment.Good is { } good ? good with { Spec = Kept(good.Spec) } : null,
+            };
+            Execute($"INSERT OR REPLACE INTO external_environments ({EnvironmentColumns}) VALUES ($a,$n,$r,$s,$w,$p,$g,$d,$y,$c,$l)",
                 ("$a", saved.AppId), ("$n", saved.Name), ("$r", saved.Revision), ("$s", saved.State), ("$w", saved.Reason),
                 ("$p", saved.HostPort), ("$g", saved.GatewayKeyRef), ("$d", ToJson(saved.Spec)), ("$y", saved.Wanted ? 1 : 0),
-                ("$c", saved.CheckedAt));
+                ("$c", saved.CheckedAt), ("$l", saved.Good is null ? null : ToJson(saved.Good)));
             if (before is not null) Forget(References(before).Except(References(saved)));
             return saved;
         }
@@ -319,7 +330,10 @@ public class ExternalAppStore
         && _secrets.Resolve(reference) is { } value && value.StartsWith(ValueMark, StringComparison.Ordinal)
             ? value[ValueMark.Length..] : null;
 
-    private static IEnumerable<string> References(ExternalEnvironment e) => e.Spec.Env.Values.Append(e.GatewayKeyRef);
+    private static IEnumerable<string> References(ExternalEnvironment e) =>
+        Specs(e).SelectMany(s => s.Env.Values).Append(e.GatewayKeyRef);
+
+    private static IEnumerable<ExternalDeploy> Specs(ExternalEnvironment e) => e.Good is { } good ? [e.Spec, good.Spec] : [e.Spec];
 
     private void Forget(IEnumerable<string> references)
     {
@@ -331,7 +345,7 @@ public class ExternalAppStore
     private const string TokenColumns = "id,name,prefix,created_at,last_used,limits,private_origins,target_id";
     private const string AppColumns = "id,token_id,external_id,name,owner,labels,keep";
     private const string BuildColumns = "app_id,revision,state,log,image,error,created_at,finished_at";
-    private const string EnvironmentColumns = "app_id,name,revision,state,reason,host_port,gateway_key_ref,spec,wanted,checked_at";
+    private const string EnvironmentColumns = "app_id,name,revision,state,reason,host_port,gateway_key_ref,spec,wanted,checked_at,good";
 
     private static ExternalToken ReadToken(SqliteDataReader r) => new(r.GetString(0), r.GetString(1), r.GetString(2),
         r.GetString(3), Text(r, 4), FromJson<ExternalAppLimits>(r.GetString(5)), FromJson<List<string>>(r.GetString(6)), Text(r, 7));
@@ -343,7 +357,8 @@ public class ExternalAppStore
         r.GetString(3), Text(r, 4), Text(r, 5), r.GetString(6), Text(r, 7));
 
     private static ExternalEnvironment ReadEnvironment(SqliteDataReader r) => new(r.GetString(0), r.GetString(1), r.GetString(2),
-        r.GetString(3), Text(r, 4), r.GetInt32(5), r.GetString(6), FromJson<ExternalDeploy>(r.GetString(7)), r.GetInt32(8) != 0, Text(r, 9));
+        r.GetString(3), Text(r, 4), r.GetInt32(5), r.GetString(6), FromJson<ExternalDeploy>(r.GetString(7)), r.GetInt32(8) != 0, Text(r, 9),
+        Text(r, 10) is { } good ? FromJson<ExternalGood>(good) : null);
 
     private static string? Text(SqliteDataReader r, int column) => r.IsDBNull(column) ? null : r.GetString(column);
     private static string ToJson<T>(T value) => JsonSerializer.Serialize(value, Json);

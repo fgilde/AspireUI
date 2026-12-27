@@ -25,6 +25,7 @@ public class ExternalAppServiceTests
         public List<string> AppLog { get; } = [];
         /// <summary>The compose files "up" was called with, as they were then.</summary>
         public ConcurrentQueue<string> Up { get; } = new();
+        public List<int> UsedPorts { get; } = [];
         public Func<string, bool> Answering { get; set; } = _ => true;
         public Action<string[], CancellationToken> Before { get; set; } = (_, _) => { };
         public ExternalAppStore Store { get; }
@@ -43,7 +44,7 @@ public class ExternalAppServiceTests
 
         private static readonly DeployTarget Target = new("local", "This machine", TargetKind.Local);
 
-        public ExternalAppService New(ExternalDocker? docker = null) => new(Store, Builder, _ => Target, docker ?? Docker, Path.Combine(Root, "run"), _ => [],
+        public ExternalAppService New(ExternalDocker? docker = null) => new(Store, Builder, _ => Target, docker ?? Docker, Path.Combine(Root, "run"), _ => UsedPorts,
             answers: docker is null ? (_, e, _) => Task.FromResult(Answering(e.Spec.Revision)) : (_, _, _) => Task.FromResult(true),
             namePrefix: "axtest-", patience: TimeSpan.FromMilliseconds(300), log: Log.Enqueue);
 
@@ -150,8 +151,8 @@ public class ExternalAppServiceTests
             $"run --rm --name {p}-owner --label aspireui.external={app.Id} --network none --read-only --cap-drop ALL --cap-add CHOWN --security-opt no-new-privileges "
                 + $"--volume {p}_data:/data {HostCapabilities.ProbeImage} chown 10001:10001 /data",
             $"compose {p} up --detach --force-recreate --no-build --quiet-pull",
-        ], bench.Lines.Skip(1));
-        Assert.Contains("df -Pk", bench.Lines.First());
+        ], bench.Lines.Skip(2));
+        Assert.Contains("df -Pk", bench.Lines.ElementAt(1));
 
         Assert.Contains("env-secret", Assert.Single(bench.Up));
         Assert.Contains($"image: \"axtest-{app.Id[..12]}:{Revision('a')}\"", bench.Up.Single());
@@ -204,7 +205,7 @@ public class ExternalAppServiceTests
 
         Assert.Equal((503, "external.not_ready"), (refused.Status, refused.Code));
         Assert.Contains("4000 MB", refused.Message);
-        Assert.Single(bench.Runs);
+        Assert.Contains("df -Pk", bench.Lines.Last());
         Assert.Empty(bench.Store.ListEnvironments(app.Id));
     }
 
@@ -301,8 +302,116 @@ public class ExternalAppServiceTests
 
         bench.New().Recover();
 
-        Assert.Equal(("failed", ExternalAppService.Restarted, null), bench.Store.GetEnvironment(app.Id, "live") is var row ? (row!.State, row.Reason, row.CheckedAt) : default);
+        Assert.Equal(("failed", ExternalAppService.Restarted, "then"), bench.Store.GetEnvironment(app.Id, "live") is var row ? (row!.State, row.Reason, row.CheckedAt) : default);
         Assert.Equal("running", bench.Store.GetEnvironment(app.Id, "preview")!.State);
+    }
+
+    // Whatever cuts a deploy off, the version that answered last is still the one to go back to.
+    [Theory]
+    [InlineData("stop")]
+    [InlineData("restart")]
+    [InlineData("exception")]
+    public async Task A_deploy_that_is_cut_off_does_not_forget_the_good_version(string end)
+    {
+        using var bench = new Bench();
+        var app = bench.App(revisions: "abc");
+        await bench.Deployed(app, 'a', env: new() { ["V"] = "of-a" });
+        using var up = new ManualResetEventSlim();
+        bench.Before = (argv, stop) =>
+        {
+            if (!argv.Contains("up")) return;
+            up.Set();
+            if (end == "exception") throw new InvalidOperationException("no");
+            stop.WaitHandle.WaitOne(TimeSpan.FromSeconds(20));
+        };
+        await Bench.Once(() => bench.Service.DeployAsync(bench.Token, app, "live",
+            ExternalAppComposeTests.Deploy(new() { ["V"] = "of-b" }) with { Revision = Revision('b') }, default));
+        Assert.True(up.Wait(TimeSpan.FromSeconds(20)));
+        if (end == "restart") bench.New().Recover();   // as the next process finds it
+        if (end != "exception") await Task.Run(() => bench.Service.Stop(app, "live"));
+        var cut = await bench.Settled(app);
+        Assert.Equal((Revision('a'), Revision('b'), null), (cut.Revision, cut.Spec.Revision, cut.CheckedAt));
+        Assert.Equal("of-a", bench.Store.Reveal(cut.Good!.Spec.Env["V"]));
+        bench.Before = (_, _) => { };
+        bench.Answering = revision => revision == Revision('a');
+
+        var row = await bench.Deployed(app, 'c');
+
+        Assert.Equal(("failed", Revision('a'), Revision('a')), (row.State, row.Revision, row.Spec.Revision));
+        Assert.Equal("of-a", bench.Store.Reveal(row.Spec.Env["V"]));
+        Assert.NotNull(row.CheckedAt);
+        Assert.Null(row.Good);
+        if (end == "exception") Assert.Contains("\"V\": \"of-a\"", bench.Up.Last());   // the stopped ones were not wanted
+    }
+
+    [Theory]
+    [InlineData(true, "It could not be started on this server.")]
+    [InlineData(false, "It could not be started on this server. It could not be stopped either and may still run.")]
+    public async Task An_unexpected_failure_leaves_no_container_running(bool stops, string reason)
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        var states = new ConcurrentQueue<string>();
+        bench.Before = (argv, _) =>
+        {
+            if (argv.Contains("up")) throw new InvalidOperationException("unexpected");
+            if (argv.Contains("stop")) states.Enqueue(bench.Store.GetEnvironment(app.Id, "live")!.State);
+        };
+        if (!stops) bench.Answers["compose stop"] = new(false, "no answer");
+
+        var row = await bench.Deployed(app, 'a');
+
+        Assert.Equal(("failed", reason), (row.State, row.Reason));
+        Assert.EndsWith("-live stop --timeout 5", bench.Lines.Last());
+        Assert.Equal(["deploying"], states);   // before the state is written
+    }
+
+    [Fact]
+    public async Task A_log_that_cannot_be_read_does_not_put_the_apps_lines_into_the_servers()
+    {
+        using var bench = new Bench(docker: (_, _, line, _, argv) =>
+        {
+            if (argv.Contains("df")) return new(true, ExternalAppBuildTests.FakeDocker.Disk(100_000));
+            if (!argv.Contains("logs")) return new(true, "");
+            line!("password=app-secret");
+            return new(false, "stopped");
+        });
+        var app = bench.App();
+        await bench.Deployed(app, 'a');
+
+        Assert.Equal(503, Assert.Throws<ExternalAppRefused>(() => bench.Service.Logs(app, "live", 10)).Status);
+
+        Assert.Contains(bench.Log, l => l.Contains("no log of") && l.EndsWith(": stopped"));
+        Assert.DoesNotContain(bench.Log, l => l.Contains("app-secret"));
+    }
+
+    [Fact]
+    public async Task A_port_that_is_taken_on_the_host_is_not_given_away()
+    {
+        using var bench = new Bench();
+        bench.UsedPorts.AddRange(Enumerable.Range(20000, 40));
+
+        Assert.True((await bench.Deployed(bench.App(), 'a')).HostPort >= 20040);
+
+        // What docker publishes, and what the stacks of this host had, also the stopped ones.
+        Deployment Stack(string? target, params int[] ports) => new("d", "s", "n", "", "", "stopped", [], "", "", null,
+            [.. ports.Select(p => new PortMapping(80, p, true))], TargetId: target);
+        Assert.Equal([20001, 20002, 20003], ExternalAppService.UsedPorts(new("local", "l", TargetKind.Local), [20001],
+            [Stack(null, 20002, 20003), Stack("box", 20004), Stack(null) with { Ports = null }]));
+    }
+
+    [Fact]
+    public void Each_bound_of_a_deploy_holds_at_the_number_itself()
+    {
+        static bool Ok(ExternalDeploy deploy) => ExternalAppService.Problem(deploy) is null;
+        var plain = ExternalAppComposeTests.Deploy();
+        ExternalDeploy Hosts(int n) => plain with { Hosts = [.. Enumerable.Range(1, n).Select(i => $"https://h{i}.example.com")] };
+        ExternalDeploy Variables(int n) => plain with { Env = Enumerable.Range(1, n).ToDictionary(i => $"V{i}", _ => "v") };
+        ExternalDeploy Value(int n) => plain with { Env = new Dictionary<string, string> { ["V"] = new('v', n) } };
+        ExternalDeploy Health(int n) => plain with { HealthPath = "/" + new string('h', n - 1) };
+
+        foreach (var (at, over) in new[] { (Hosts(50), Hosts(51)), (Variables(100), Variables(101)), (Value(16_384), Value(16_385)), (Health(200), Health(201)) })
+            Assert.Equal((true, false), (Ok(at), Ok(over)));
     }
 
     [Fact]

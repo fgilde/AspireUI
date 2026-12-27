@@ -250,6 +250,19 @@ public class ExternalAppBuildTests
     }
 
     [Fact]
+    public void What_a_question_for_space_left_behind_is_removed_before_the_next()
+    {
+        var docker = new FakeDocker();
+        docker.Answers["ps --all"] = new(true, "id1\nid2");
+
+        Assert.Null(ExternalAppDisk.Problem(docker.Run, new("local", "This machine", TargetKind.Local), "axtest-", default));
+
+        // By a value of the label that no app has, and by the name.
+        Assert.Equal(["ps --all --quiet --filter label=aspireui.external=space --filter name=axtest-space-", "rm --force --volumes id1 id2"], docker.Lines.Take(2));
+        Assert.Equal(["aspireui.external=space"], After(docker.Runs.Last().Argv, "--label"));
+    }
+
+    [Fact]
     public void A_host_whose_space_cannot_be_read_has_none()
     {
         var docker = new FakeDocker();
@@ -316,7 +329,7 @@ public class ExternalAppBuildTests
         Assert.Equal(7, seen.Length);
         Assert.NotEmpty(bench.Docker.Runs);
         Assert.All(bench.Docker.Runs, r => Assert.DoesNotContain(r.Argv, a => Regex.IsMatch(a, @"(^|[\s/])(compose|aspire|dotnet)(\s|$)")));
-        Assert.All(bench.Docker.Runs, r => Assert.Contains(r.Argv[0], new[] { "context", "network", "create", "start", "run", "container", "exec", "buildx", "rm", "image" }));
+        Assert.All(bench.Docker.Runs, r => Assert.Contains(r.Argv[0], new[] { "context", "ps", "network", "create", "start", "run", "container", "exec", "buildx", "rm", "image" }));
         await Until(() => !Directory.Exists(directory));
     }
 

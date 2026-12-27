@@ -39,10 +39,11 @@ public class ExternalAppComposeTests
 
         var app = Map(file, "services", "app");
         string[] keys = ["cap_drop", "cpus", "environment", "image", "links", "logging", "mem_limit", "memswap_limit", "networks", "pids_limit",
-            "read_only", "restart", "security_opt", "tmpfs", "user", "volumes"];
+            "pull_policy", "read_only", "restart", "security_opt", "tmpfs", "user", "volumes"];
         Assert.Equal(runtime is null ? keys : [.. keys.Append("runtime").Order(StringComparer.Ordinal)], Keys(app));
         if (runtime is not null) Assert.Equal("runsc", app["runtime"]);
         Assert.Equal(("ax1:" + Revision, "10001:10001", "true", "unless-stopped"), (app["image"], app["user"], app["read_only"], app["restart"]));
+        Assert.Equal("never", app["pull_policy"]);
         Assert.Equal(["ALL"], Texts(app["cap_drop"]));
         Assert.Equal(["no-new-privileges:true"], Texts(app["security_opt"]));
         Assert.Equal(["/tmp:size=64m,mode=1777"], Texts(app["tmpfs"]));
@@ -58,8 +59,8 @@ public class ExternalAppComposeTests
         Assert.Equal("true", Assert.Single(Map(volume, "volume"), v => (string)v.Key == "nocopy").Value);
 
         var gateway = Map(file, "services", "gateway");
-        Assert.Equal(["cap_drop", "configs", "image", "logging", "mem_limit", "networks", "pids_limit", "ports", "restart", "security_opt"], Keys(gateway));
-        Assert.Equal((ExternalAppCompose.GatewayImage, "64m", "64"), (gateway["image"], gateway["mem_limit"], gateway["pids_limit"]));
+        Assert.Equal(["cap_drop", "configs", "cpus", "image", "logging", "mem_limit", "networks", "pids_limit", "ports", "restart", "security_opt"], Keys(gateway));
+        Assert.Equal((ExternalAppCompose.GatewayImage, "1", "64m", "64"), (gateway["image"], gateway["cpus"], gateway["mem_limit"], gateway["pids_limit"]));
         Assert.Matches(@"\Ahaproxy:\d+\.\d+\.\d+-alpine@sha256:[0-9a-f]{64}\z", ExternalAppCompose.GatewayImage);
         Assert.Equal(["ALL"], Texts(gateway["cap_drop"]));
         Assert.Equal(["no-new-privileges:true"], Texts(gateway["security_opt"]));
@@ -86,6 +87,10 @@ public class ExternalAppComposeTests
 
         foreach (var never in new[] { "privileged", "devices", "cap_add", "pid:", "ipc", "network_mode", "extra_hosts", "docker.sock" }) Assert.DoesNotContain(never, text);
     }
+
+    [Fact]
+    public void The_gateway_has_one_thread_and_a_bound_on_connections() =>
+        Assert.StartsWith("global\n  maxconn 512\n  nbthread 1\n", ExternalAppCompose.ClosedGateway);
 
     [Theory]
     [InlineData("a\n  privileged: true")]

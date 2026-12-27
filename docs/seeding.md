@@ -101,13 +101,13 @@ The application sends the token in the header `X-AspireUI-Token`:
 | `GET /api/external/apps` | Its apps, with their environments and the state of their builds |
 | `GET /api/external/apps/{externalId}` | One of them |
 | `PUT /api/external/apps/{externalId}` | Creates or replaces an app: `{ "name", "owner", "labels", "keep" }`, where `keep` lists the revisions whose image stays |
-| `DELETE /api/external/apps/{externalId}` | Removes it with its environments, their data, its images and its build cache; `204` also when it is gone already, `503` when the Docker host did not remove everything: the app is kept, delete it again later. An app whose token has no Docker host any more (its target was removed) cannot be deleted and goes on counting toward `maxApps`, until an operator gives the token a target |
+| `DELETE /api/external/apps/{externalId}` | Removes it with its environments, their data, its images and its build cache; `204` also when it is gone already, `503` when the Docker host did not remove everything: the app is kept, delete it again later; `409` while it is being removed already. An app whose token has no Docker host any more (its target was removed) cannot be deleted and goes on counting toward `maxApps`, until an operator gives the token a target |
 | `POST /api/external/apps/{externalId}/builds/{revision}` | Builds the ZIP archive in the body (`application/zip`); `202` with the build |
 | `GET /api/external/apps/{externalId}/builds/{revision}` | State, error and log of a build; `?tail=100` for the last lines of the log only |
 | `PUT /api/external/apps/{externalId}/environments/{live or preview}` | Runs a built revision there; `202` with the environment, which is `deploying` |
 | `POST …/environments/{environment}/start`, `…/stop` | Starts (`202`) or stops (`200`) it |
 | `GET …/environments/{environment}/logs?tail=200` | The last lines the app wrote, as text; 1 to 2,000 |
-| `DELETE …/environments/{environment}?data=false` | Removes it. Its `/data` stays unless `data=true`; `204` also when it is gone already |
+| `DELETE …/environments/{environment}?data=false` | Removes it. Its `/data` stays unless `data=true`; `204` also when it is gone already, `503` when the Docker host did not remove everything, `409` while the whole app is being removed |
 
 `externalId` is the application's own id: up to 64 lower-case letters, digits and hyphens. `name` and
 `owner` are required, and what a `PUT` leaves out is empty afterwards. Errors are `{ "code", "message" }`:

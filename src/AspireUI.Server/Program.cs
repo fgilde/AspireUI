@@ -32,8 +32,7 @@ builder.Services.AddSingleton(sp =>
     var (targets, stacks) = (sp.GetRequiredService<TargetService>(), sp.GetRequiredService<DeploymentStore>());
     return new ExternalAppService(sp.GetRequiredService<ExternalAppStore>(), sp.GetRequiredService<ExternalAppBuilder>(), targets.Find, targets.Docker,
         Path.Combine(Environment.GetEnvironmentVariable("WORKSPACE_DIR") ?? Path.Combine(dataDir, "workspace"), "_external-run"),
-        // What docker publishes there, and the ports of stacks that are stopped.
-        target => targets.UsedPortsOn(target).Concat(stacks.List().Where(d => d.Target == target.Id).SelectMany(d => d.Ports ?? []).Select(p => p.Host)),
+        target => ExternalAppService.UsedPorts(target, targets.UsedPortsOn(target), stacks.List()),
         externalAppRuntime);
 });
 // The agent tools check the caller's permissions, which means they need the request.

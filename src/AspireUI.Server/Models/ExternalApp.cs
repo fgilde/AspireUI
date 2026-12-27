@@ -19,9 +19,15 @@ public record ExternalApp(string Id, string TokenId, string ExternalId, string N
 public record ExternalBuild(string AppId, string Revision, string State, string Log, string? Image, string? Error,
     string CreatedAt, string? FinishedAt);
 
-/// <summary>Name: live | preview. State: deploying | running | unhealthy | stopped | failed.</summary>
+/// <summary>
+/// Name: live | preview. State: deploying | running | unhealthy | stopped | failed. <c>CheckedAt</c> is empty until
+/// <c>Spec</c> has answered once; until then <c>Good</c> is the last version that did, if there was one.
+/// </summary>
 public record ExternalEnvironment(string AppId, string Name, string Revision, string State, string? Reason, int HostPort,
-    string GatewayKeyRef, ExternalDeploy Spec, bool Wanted, string? CheckedAt);
+    string GatewayKeyRef, ExternalDeploy Spec, bool Wanted, string? CheckedAt, ExternalGood? Good = null);
+
+/// <summary>A version that answered, and when.</summary>
+public record ExternalGood(ExternalDeploy Spec, string CheckedAt);
 
 /// <summary>
 /// What a caller asks for. <c>Env</c> holds values on the way in; read back from the store it holds

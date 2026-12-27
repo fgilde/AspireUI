@@ -202,6 +202,28 @@ public class ExternalAppStoreTests
         Assert.Throws<ArgumentException>(() => store.SaveToken(Token(store) with { Limits = limits }));
     }
 
+    // A database of an earlier build.
+    [Fact]
+    public void A_missing_column_is_added()
+    {
+        var db = Path.Combine(Directory.CreateTempSubdirectory("aspireui-ext-").FullName, "t.db");
+        _ = new ExternalAppStore(db, new SecretStore(db));
+        using (var conn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={db}"))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "ALTER TABLE external_environments DROP COLUMN good; ALTER TABLE external_tokens DROP COLUMN seeded";
+            cmd.ExecuteNonQuery();
+        }
+        var store = new ExternalAppStore(db, new SecretStore(db));
+        var app = new ExternalApp(ExternalAppStore.NewAppId(), Token(store).Id, "app-1", "Orders", "kim", new Dictionary<string, string>(), []);
+        store.SaveApp(app);
+
+        store.SaveEnvironment(Environment(store, app.Id) with { Good = new(Environment(store, app.Id).Spec, "then") });
+
+        Assert.Equal("then", store.GetEnvironment(app.Id, "live")!.Good!.CheckedAt);
+    }
+
     [Fact]
     public void Limits_of_a_token_can_be_changed()
     {
