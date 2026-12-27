@@ -248,3 +248,111 @@ public class StorageKindsTests
         Assert.Equal("volumes", StorageService.NormaliseKinds([" Volumes ", "everything", "volumes"]));
     }
 }
+
+// The operator's page frees space, and an external app is not the operator's to clean up one piece at a time.
+public class StorageExternalAppTests
+{
+    private const string Id = "0123456789abcdef0123456789abcdef";
+    private const string Base = "ax0123456789ab";
+    private static readonly string Revision = new('a', 64);
+    private const string OfAnother = "ax999999999999";
+
+    private static readonly StorageExternalApps External = new(new Dictionary<string, string> { [Base] = "orders-app" }, new HashSet<string> { Base + "-live" },
+        ["sha256:" + new string('b', 64), "sha256:" + new string('c', 64)], [("ax0123456789ab-live_inner", Id)]);
+
+    // Nothing here runs and nothing is attached: as it looks while an app is stopped or between two builds.
+    private static StorageReport Report(StorageExternalApps? external) => StorageService.Classify($$"""
+        {
+          "Images": [
+            {"ID":"111111111111","Repository":"{{Base}}","Tag":"{{Revision}}","Size":"1GB","UniqueSize":"1GB","Containers":"0","CreatedAt":"2026-01-01 10:00:00 +0100 CET"},
+            {"ID":"{{new string('b', 12)}}","Repository":"<none>","Tag":"<none>","Size":"1GB","UniqueSize":"1GB","Containers":"0","CreatedAt":"2026-01-01 10:00:00 +0100 CET"},
+            {"ID":"sha256:{{new string('c', 64)}}","Repository":"<none>","Tag":"<none>","Size":"1GB","UniqueSize":"1GB","Containers":"0","CreatedAt":"2026-01-01 10:00:00 +0100 CET"},
+            {"ID":"{{OfAnother}}","Repository":"{{OfAnother}}","Tag":"{{Revision}}","Size":"1GB","UniqueSize":"1GB","Containers":"0","CreatedAt":"2026-01-01 10:00:00 +0100 CET"},
+            {"ID":"444444444444","Repository":"axon","Tag":"1","Size":"1GB","UniqueSize":"1GB","Containers":"0","CreatedAt":"2026-01-01 10:00:00 +0100 CET"}
+          ],
+          "Containers": [
+            {"ID":"c1","Names":"{{Base}}-live-app-1","Image":"i","State":"exited","Size":"1MB","Labels":"aspireui.external={{Id}},com.docker.compose.project={{Base}}-live","CreatedAt":"2026-01-01 10:00:00 +0100 CET"},
+            {"ID":"c2","Names":"{{Base}}-builder","Image":"i","State":"created","Size":"1MB","Labels":"aspireui.external={{Id}}","CreatedAt":"2026-01-01 10:00:00 +0100 CET"},
+            {"ID":"c3","Names":"{{Base}}-proxy","Image":"i","State":"exited","Size":"1MB","Labels":"","CreatedAt":"2026-01-01 10:00:00 +0100 CET"},
+            {"ID":"c4","Names":"old-test","Image":"i","State":"exited","Size":"1MB","Labels":"","CreatedAt":"2026-01-01 10:00:00 +0100 CET"}
+          ],
+          "Volumes": [
+            {"Name":"{{Base}}-live_data","Links":"0","Size":"2GB","Driver":"local","Labels":"aspireui.external={{Id}}"},
+            {"Name":"{{Base}}-preview_data","Links":"0","Size":"2GB","Driver":"local","Labels":"aspireui.external={{Id}}"},
+            {"Name":"{{Base}}-cache","Links":"0","Size":"2GB","Driver":"local","Labels":""},
+            {"Name":"{{OfAnother}}-live_data","Links":"0","Size":"2GB","Driver":"local","Labels":""},
+            {"Name":"orphan","Links":"0","Size":"2GB","Driver":"local","Labels":""}
+          ],
+          "BuildCache": [ {"ID":"b1","Size":"3GB","InUse":"false"} ]
+        }
+        """, [], [], _ => false, external: external);
+
+    [Fact]
+    public void Storage_never_offers_what_belongs_to_an_external_app()
+    {
+        var report = Report(External);
+        string[] Offered(string kind) => [.. report.Groups.Single(g => g.Kind == kind).Items.Select(i => i.Name)];
+        Assert.Equal(["axon:1"], Offered(StorageService.Images));
+        Assert.Equal(["old-test"], Offered(StorageService.Containers));
+        Assert.Equal(["orphan"], Offered(StorageService.Volumes));
+
+        // Not by a schedule that may take everything of any age either.
+        var picked = StorageService.AutoSelection(report, StorageService.AllKinds, 0, DateTimeOffset.UtcNow);
+        Assert.Equal(["444444444444", "all", "c4", "orphan"], picked.Values.SelectMany(v => v).Order());
+
+        // And they are shown, with the app they belong to.
+        StorageItem Kept(string name) => Assert.Single(report.InUse, i => i.Name == name);
+        foreach (var name in new[] { $"{Base}:{Revision}", Base + "-live-app-1", Base + "-builder", Base + "-proxy", Base + "-live_data", Base + "-cache", Base + "-live_inner" })
+            Assert.Equal((true, "orders-app", "belongs to the external app 'orders-app'"), Kept(name) is var i ? (i.InUse, i.UsedBy, i.Reason) : default);
+        Assert.Equal("networks", Kept(Base + "-live_inner").Kind);
+        Assert.Equal(2, report.InUse.Count(i => i.Reason == "external apps need this image"));
+        // Data nobody runs any more is named as what it is, and still stays.
+        Assert.Equal("data the external app 'orders-app' left when this environment was removed", Kept(Base + "-preview_data").Reason);
+        Assert.Equal("data of an external app this server does not know (any more)", Kept(OfAnother + "-live_data").Reason);
+        Assert.Equal("belongs to an external app this server does not know (any more)", Kept($"{OfAnother}:{Revision}").Reason);
+    }
+
+    // Also where nothing is known about apps: the names are enough to keep the hands off.
+    [Fact]
+    public void What_looks_like_an_external_app_stays_without_a_record_too()
+    {
+        var report = Report(null);
+        Assert.DoesNotContain(report.Groups.SelectMany(g => g.Items), i => i.Name.StartsWith(Base) || i.Name.StartsWith(OfAnother));
+    }
+
+    // Their builders keep the cache in a volume of their own, and docker's cache is all this command knows.
+    [Fact]
+    public void Cleaning_the_build_cache_names_no_builder()
+    {
+        var asked = new List<string>();
+        var deploy = new DeployService((_, args) => { asked.Add(args); return new("dotnet", "--version"); });
+        var db = Path.Combine(Directory.CreateTempSubdirectory("aspireui-storage-").FullName, "t.db");
+        var storage = new StorageService(deploy, new(db), new(db), new(db, new SecretStore(db)));
+
+        var report = Report(External);
+        Assert.Equal(1, storage.Remove(StorageService.BuildCache, ["all"], report).Removed);
+        Assert.Equal(["builder prune -af"], asked);
+
+        // The page of docker's own things has a button of its own for containers that are stopped.
+        new DockerService(deploy).Prune("containers");
+        Assert.Equal("container prune -f --filter label!=aspireui.external", asked[^1]);
+        asked.RemoveAt(1);
+
+        // Asked for by hand, past the page: not offered, not removed.
+        foreach (var (kind, id) in new[] { (StorageService.Images, "111111111111"), (StorageService.Containers, "c2"), (StorageService.Volumes, Base + "-cache"), ("networks", Base + "-live_inner") })
+            Assert.Equal(0, storage.Remove(kind, [id], report).Removed);
+        Assert.Single(asked);
+    }
+
+    [Theory]
+    [InlineData(true, "sha256:B\nsha256:C", 2)]
+    [InlineData(true, "", 0)]
+    [InlineData(false, "sha256:B\nError response from daemon: No such image: haproxy", 1)]
+    [InlineData(false, "sha256:B\nCannot connect to the Docker daemon", null)]
+    [InlineData(false, "", null)]
+    public void Images_that_cannot_be_told_apart_are_not_guessed(bool ok, string log, int? ids)
+    {
+        log = log.Replace("B", new string('b', 64)).Replace("sha256:C", "sha256:" + new string('c', 64));
+        Assert.Equal(ids, StorageService.ImageIds(new(ok, log))?.Count);
+    }
+}

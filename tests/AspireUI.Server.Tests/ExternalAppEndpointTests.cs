@@ -38,6 +38,12 @@ public class ExternalAppFactory : NoAuthTestFactory
             s.AddSingleton(sp => new ExternalAppService(sp.GetRequiredService<ExternalAppStore>(), sp.GetRequiredService<ExternalAppBuilder>(),
                 sp.GetRequiredService<TargetService>().Find, Builds.Run, Path.Combine(WorkspaceDir, "_external-run"), _ => [],
                 answers: (_, _, _) => Task.FromResult(true), namePrefix: "axtest-"));
+            // It would look for the rows of these tests on the real docker. This one knows a store without any.
+            s.AddSingleton(_ =>
+            {
+                var none = Path.Combine(Directory.CreateTempSubdirectory("aspireui-ext-").FullName, "none.db");
+                return new ExternalAppSweep(new(none, new SecretStore(none)), null!, _ => null, Builds.Run, _ => throw new InvalidOperationException());
+            });
         });
     }
 

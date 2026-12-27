@@ -37,6 +37,13 @@ builder.Services.AddSingleton(sp =>
         target => ExternalAppService.UsedPorts(target, targets.UsedPortsOn(target), stacks.List()),
         externalAppRuntime);
 });
+builder.Services.AddSingleton(sp =>
+{
+    var (targets, probe) = (sp.GetRequiredService<TargetService>(), sp.GetRequiredService<ExternalAppProbe>());
+    return new ExternalAppSweep(sp.GetRequiredService<ExternalAppStore>(), sp.GetRequiredService<ExternalAppService>(), targets.Find, targets.Docker,
+        target => probe.Check(target));
+});
+builder.Services.AddHostedService(sp => sp.GetRequiredService<ExternalAppSweep>());
 // The agent tools check the caller's permissions, which means they need the request.
 builder.Services.AddHttpContextAccessor();
 // The agent tools are a service in their own right: the MCP transport resolves them, and so does the

@@ -7,10 +7,11 @@ namespace AspireUI.Server.Services.ExternalApps;
 
 /// <summary>
 /// What the file is made of. <c>Deploy</c> as the caller sent it, with values and not references;
-/// <c>Gateway</c> is the configuration of the gateway, <c>PrivateOrigins</c> are those of the token.
+/// <c>Gateway</c> is the configuration of the gateway, <c>PrivateOrigins</c> are those of the token,
+/// <c>AppId</c> is our id of the app, by which its containers and networks are found again.
 /// </summary>
 public record ExternalComposeInput(string Image, ExternalDeploy Deploy, ExternalAppLimits Limits, int HostPort,
-    string Gateway = ExternalAppCompose.ClosedGateway, string? Runtime = null, IReadOnlyList<string>? PrivateOrigins = null);
+    string Gateway = ExternalAppCompose.ClosedGateway, string? Runtime = null, IReadOnlyList<string>? PrivateOrigins = null, string AppId = "");
 
 /// <summary>
 /// The only compose file an external app can have. Nothing of it comes from a caller but values, and each of them
@@ -81,6 +82,7 @@ public static class ExternalAppCompose
                 volumes: [{ type: volume, source: data, target: /data, volume: { nocopy: true } }]
                 networks: [inner]
                 links: [{{links}}]
+                labels: { {{ExternalAppBuilder.Label}}: {{Text(input.AppId)}} }
                 environment:
                   PORT: "{{deploy.Port}}"
                   DATA_DIR: "/data"
@@ -96,12 +98,13 @@ public static class ExternalAppCompose
                 pids_limit: 64
                 configs: [{ source: gateway, target: /usr/local/etc/haproxy/haproxy.cfg }]
                 networks: [inner, outer]
+                labels: { {{ExternalAppBuilder.Label}}: {{Text(input.AppId)}} }
                 ports: ["{{input.HostPort}}:{{ExternalAppGateway.InboundPort(origins)}}"]
                 logging: { driver: json-file, options: { max-size: "1m", max-file: "2" } }
                 restart: unless-stopped
             networks:
-              inner: { internal: true, enable_ipv6: false, driver_opts: { com.docker.network.bridge.gateway_mode_ipv4: isolated } }
-              outer: {}
+              inner: { internal: true, enable_ipv6: false, driver_opts: { com.docker.network.bridge.gateway_mode_ipv4: isolated }, labels: { {{ExternalAppBuilder.Label}}: {{Text(input.AppId)}} } }
+              outer: { labels: { {{ExternalAppBuilder.Label}}: {{Text(input.AppId)}} } }
             volumes: { data: {} }
             configs: { gateway: { content: {{Text(input.Gateway)}} } }
 

@@ -17,7 +17,7 @@ public delegate Task<bool> ExternalAppAnswers(DeployTarget target, ExternalEnvir
 /// nothing else. One thing at a time happens to an environment. A deploy goes on in the background; to stop or
 /// remove an environment ends it.
 /// </summary>
-public class ExternalAppService
+public partial class ExternalAppService
 {
     public const string Restarted = "AspireUI was restarted during the deployment. Deploy again.";
     public const string NoTarget = "This token has no Docker host any more, so nothing of the app can be removed. "
@@ -71,7 +71,8 @@ public class ExternalAppService
 
     /// <summary>What is wrong with a deploy, or null. The message names the field and not the value.</summary>
     /// <param name="privateOrigins">Those of the token; a deploy may name them among its hosts.</param>
-    public static string? Problem(ExternalDeploy deploy, IReadOnlyList<string> privateOrigins)
+    /// <param name="mostData">The limit of the token for /data, in MB.</param>
+    public static string? Problem(ExternalDeploy deploy, IReadOnlyList<string> privateOrigins, int mostData)
     {
         if (!ExternalAppStore.IsRevision(deploy.Revision)) return "The revision has to be 64 hexadecimal digits in lower case.";
         if (deploy.Port is < 1024 or > 65535) return "The port has to be a number from 1024 to 65535.";
@@ -89,7 +90,8 @@ public class ExternalAppService
             return $"The cpus have to be a number of 0.01 or more. Leave them out for the limit of the token.";
         if (deploy.MemoryMb is < ExternalAppCompose.LeastMemoryMb)
             return $"The memory has to be {ExternalAppCompose.LeastMemoryMb} MB or more. Leave it out for the limit of the token.";
-        return deploy.DataMb is <= 0 ? "The data has to be 1 MB or more. Leave it out for the limit of the token." : null;
+        if (deploy.DataMb is <= 0) return "The data has to be 1 MB or more. Leave it out for the limit of the token.";
+        return deploy.DataMb > mostData ? $"The data may be {mostData} MB at most, the limit of the token." : null;
     }
 
     // ---- deploy and start
@@ -103,7 +105,7 @@ public class ExternalAppService
 
     private ExternalEnvironment Deploy(ExternalToken token, ExternalApp app, string environment, ExternalDeploy deploy, CancellationToken ct)
     {
-        if (Problem(deploy, token.PrivateOrigins) is { } problem) throw Invalid(problem);
+        if (Problem(deploy, token.PrivateOrigins, token.Limits.DataMb) is { } problem) throw Invalid(problem);
         RequireImage(app, deploy.Revision);
         if (_targets(token.TargetId) is not { } target) throw NotReady("The Docker host of this token does not exist.");
         if (ExternalAppDisk.Problem(_docker, target, _prefix, ct) is { } full) throw NotReady(full);
@@ -112,6 +114,9 @@ public class ExternalAppService
         try
         {
             var before = _store.GetEnvironment(app.Id, environment);
+            // Its data is still there, also when the environment was removed without it.
+            if ((before is null ? _store.Removed(app.Id, environment)?.OverMb : before.OverMb) is { } over && DataLimit(deploy, token) <= over)
+                throw OverLimit(over);
             // Only a version that answered once is one to go back to. The row keeps it until another one has answered,
             // whatever ends this deploy.
             var previous = before switch
@@ -141,16 +146,22 @@ public class ExternalAppService
         catch { End(app, environment, work); throw; }
     }
 
-    public void Start(ExternalApp app, string environment)
+    public void Start(ExternalApp app, string environment) => Start(app, environment, onlyIfWanted: false);
+
+    // Done when it has come up or failed; null when it was not started.
+    private Task? Start(ExternalApp app, string environment, bool onlyIfWanted)
     {
         var target = TargetOf(app) ?? throw NotReady("The Docker host of this token does not exist.");
         var work = Begin(app, environment, canBeEnded: true);
         try
         {
             var row = _store.GetEnvironment(app.Id, environment) ?? throw Missing();
+            if (onlyIfWanted && row is { Wanted: false } or { OverMb: not null }) { End(app, environment, work); return null; }
+            if (row.OverMb is { } over) throw OverLimit(over);
             RequireImage(app, row.Spec.Revision);
             row = _store.SaveEnvironment(row with { Wanted = true, State = "deploying", Reason = null });
             InBackground(target, app, environment, work, () => Bring(target, app, row, null, work.Stop.Token));
+            return work.Done.Task;
         }
         catch { End(app, environment, work); throw; }
     }
@@ -191,7 +202,7 @@ public class ExternalAppService
         try
         {
             WriteFile(app, row, new(_store.GetBuild(app.Id, row.Spec.Revision)?.Image ?? "none", row.Spec with { Env = values }, token.Limits, row.HostPort,
-                ExternalAppGateway.Config(row.Spec.Port, null, key, reach.Names, reach.Private), _runtime, token.PrivateOrigins));
+                ExternalAppGateway.Config(row.Spec.Port, null, key, reach.Names, reach.Private), _runtime, token.PrivateOrigins, app.Id));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -251,7 +262,8 @@ public class ExternalAppService
             var row = _store.GetEnvironment(app.Id, environment) ?? throw Missing();
             row = _store.SaveEnvironment(row with { Wanted = false });
             var stopped = Compose(target, Project(app, environment), ExternalAppBuilder.CleanTime, default, "stop", "--timeout", "5");
-            if (stopped.Ok) { _store.SetState(app.Id, environment, "stopped", reason, row.CheckedAt); return; }
+            // Why it may not be started stays there to be read.
+            if (stopped.Ok) { _store.SetState(app.Id, environment, "stopped", row.OverMb is { } over ? OverReason(over) : reason, row.CheckedAt); return; }
             _log($"external apps: {Project(app, environment)} was not stopped: {stopped.Log}");
             const string problem = "The Docker host did not stop the app. Try again later.";
             if (row.State == "deploying") _store.SetState(app.Id, environment, "failed", problem, row.CheckedAt);   // nobody deploys any more
@@ -301,20 +313,32 @@ public class ExternalAppService
             _log($"external apps: {project} was not removed: {result.Log}");
             throw Kept();
         }
-        // Of a deploy that was cut off: compose does not know it, and it holds the volume.
-        Step(Run(target, ExternalAppBuilder.CleanTime, default, "rm", "--force", project + "-owner"));
         if (row is not null)
         {
-            Step(Compose(target, project, ExternalAppBuilder.CleanTime, default, "down", "--timeout", "5", "--remove-orphans"));
-            // Compose is content when a network is still in use, and then nobody would know of it any more.
-            Step(Run(target, ExternalAppBuilder.CleanTime, default, "network", "rm", "--force", project + "_inner", project + "_outer"));
+            // Before anything goes: what is half removed is not to be started again.
+            var cut = row.State == "deploying";
+            _store.SaveEnvironment(row with { Wanted = false, State = cut ? "failed" : row.State, Reason = cut ? Kept().Message : row.Reason });
+            Step(TakeDown(target, project));
         }
+        Step(TakeHelpers(target, project));
         // Also without a row: an environment removed before has kept its data.
         if (data) Step(Run(target, ExternalAppBuilder.CleanTime, default, "volume", "rm", "--force", project + "_data"));
         try { if (Directory.Exists(Folder(app, environment))) Directory.Delete(Folder(app, environment), recursive: true); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Step(new(false, e.Message)); }   // it holds secrets
-        _store.DeleteEnvironment(app.Id, environment);
+        _store.DeleteEnvironment(app.Id, environment, data);
     }
+
+    private DeployResult TakeDown(DeployTarget target, string project)
+    {
+        var down = Compose(target, project, ExternalAppBuilder.CleanTime, default, "down", "--timeout", "5", "--remove-orphans");
+        // Compose is content when a network is still in use, and then nobody would know of it any more.
+        return down.Ok ? Run(target, ExternalAppBuilder.CleanTime, default, "network", "rm", "--force", project + "_inner", project + "_outer") : down;
+    }
+
+    // Of a deploy or a measurement that was cut off: compose does not know them, and they hold the volume. After the app:
+    // without its container no new measurement can begin.
+    private DeployResult TakeHelpers(DeployTarget target, string project) =>
+        Run(target, ExternalAppBuilder.CleanTime, default, "rm", "--force", project + "-owner", project + "-size");
 
     /// <summary>The last lines the app wrote, of the version that is there now. Empty before there is one.</summary>
     public string Logs(ExternalApp app, string environment, int tail)

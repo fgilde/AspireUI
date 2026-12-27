@@ -44,7 +44,8 @@ public class BackupSchedulerService : BackgroundService
         if (DateTime.UtcNow - last < TimeSpan.FromHours(hours)) return;
         settings.SetValue("StorageCleanLastRun", DateTime.UtcNow.ToString("O"));
 
-        var storage = new StorageService(new DeployService(), new DeploymentStore(Db()), new StackStore(Db()));
+        var storage = new StorageService(new DeployService(), new DeploymentStore(Db()), new StackStore(Db()),
+            new ExternalApps.ExternalAppStore(Db(), new SecretStore(Db(), DataDir())));
         var report = storage.Report();
         if (report.Error is { Length: > 0 }) { settings.SetValue("StorageCleanLastResult", "docker did not answer: " + report.Error); return; }
 

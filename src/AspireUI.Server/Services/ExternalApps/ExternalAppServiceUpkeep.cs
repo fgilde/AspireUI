@@ -1,0 +1,96 @@
+using AspireUI.Server.Models;
+
+namespace AspireUI.Server.Services.ExternalApps;
+
+// What ExternalAppSweep does to environments. None of it ends or waits for what somebody else does with one: it gives up
+// then, and comes back at the next look.
+public partial class ExternalAppService
+{
+    internal static string OverReason(int limitMb) => $"The app keeps more than {limitMb} MB in /data.";
+
+    /// <summary>How much /data may hold, in MB. A row stored before a deploy was held to its token may ask for more.</summary>
+    internal static int DataLimit(ExternalDeploy deploy, ExternalToken token) => Math.Min(deploy.DataMb ?? token.Limits.DataMb, token.Limits.DataMb);
+
+    private static ExternalAppRefused OverLimit(int limitMb) => new(StatusCodes.Status409Conflict, "external.limit", OverReason(limitMb));
+
+    /// <summary>The compose project of an environment: the start of the names of its containers, networks and volume.</summary>
+    internal string ProjectOf(string appId, string environment) => Project(Only(appId), environment);
+
+    internal Task<bool> Answers(DeployTarget target, ExternalEnvironment row, TimeSpan limit, CancellationToken stop) => _answers(target, row, stop).WaitAsync(limit, stop);
+
+    /// <summary>
+    /// Writes down what a look saw, unless something is being done with the environment or was since
+    /// <paramref name="before"/> was read: that counts more than an answer from before it.
+    /// </summary>
+    internal void Saw(ExternalEnvironment before, string state, string? reason, string? checkedAt)
+    {
+        if ((before.State, before.Reason, before.CheckedAt) == (state, reason, checkedAt)) return;
+        lock (_gate)   // so that nothing begins in between
+        {
+            if (_removing.Contains(before.AppId) || _works.ContainsKey(before.AppId + before.Name)) return;
+            if (_store.GetEnvironment(before.AppId, before.Name) is not { } now || !Same(now, before)) return;
+            _store.SetState(before.AppId, before.Name, state, reason, checkedAt);
+        }
+        static bool Same(ExternalEnvironment a, ExternalEnvironment b) =>
+            (a.State, a.Reason, a.CheckedAt, a.Wanted, a.Revision, a.Spec.Revision, a.OverMb) == (b.State, b.Reason, b.CheckedAt, b.Wanted, b.Revision, b.Spec.Revision, b.OverMb);
+    }
+
+    /// <summary>
+    /// Starts what is still wanted; done when it runs or has failed. Null when it was not started, because it is not
+    /// wanted any more or something else is being done with it.
+    /// </summary>
+    internal Task? StartAgain(ExternalApp app, string environment)
+    {
+        try { return Start(app, environment, onlyIfWanted: true); }
+        catch (ExternalAppRefused e) when (e.Status is StatusCodes.Status409Conflict or StatusCodes.Status404NotFound) { return null; }
+    }
+
+    /// <summary>
+    /// Stops an environment that keeps <paramref name="usedKb"/> in /data, if that is over the limit it has now. Null for
+    /// one that was found over its limit before and still runs.
+    /// </summary>
+    internal void StopOver(ExternalApp app, string environment, long? usedKb)
+    {
+        if (TargetOf(app) is not { } target) return;
+        Work work;
+        try { work = Begin(app, environment, canBeEnded: false); }
+        catch (ExternalAppRefused) { return; }
+        try
+        {
+            if (_store.GetEnvironment(app.Id, environment) is not { } row || _store.FindToken(app.TokenId) is not { } token) return;
+            var limit = DataLimit(row.Spec, token);
+            if (row.OverMb is null && !(usedKb > limit * 1024L)) return;
+            var over = row.OverMb ?? limit;
+            row = _store.SaveEnvironment(row with { Wanted = false, OverMb = over, Reason = OverReason(over) });
+            var stopped = Compose(target, Project(app, environment), ExternalAppBuilder.CleanTime, default, "stop", "--timeout", "5");
+            if (stopped.Ok) _store.SetState(app.Id, environment, "stopped", row.Reason, row.CheckedAt);
+            _log($"external apps: {app.ExternalId} {environment}: {row.Reason} " + (stopped.Ok ? "It was stopped." : $"It was not stopped: {stopped.Log}"));
+        }
+        finally { End(app, environment, work); }
+    }
+
+    /// <summary>
+    /// Removes the containers and networks of an environment that was removed on purpose before <paramref name="since"/>, and
+    /// never its data.
+    /// </summary>
+    internal void RemoveLeftover(DeployTarget target, string appId, string environment, DateTimeOffset since)
+    {
+        var app = Only(appId);
+        Work work;
+        try { work = Begin(app, environment, canBeEnded: false); }
+        catch (ExternalAppRefused) { return; }
+        try
+        {
+            // Again, now that nobody can bring it back.
+            if (_store.GetEnvironment(appId, environment) is not null || _store.Removed(appId, environment) is not { } removed || removed.At > since) return;
+            var project = Project(app, environment);
+            var done = TakeDown(target, project);
+            if (done.Ok) done = TakeHelpers(target, project);
+            _log($"external apps: what was left of {removed.ExternalId} {environment} was {(done.Ok ? "removed" : $"not removed: {done.Log}")}");
+        }
+        finally { End(app, environment, work); }
+    }
+
+    // For names and the order of things, which go by the id alone.
+    private static ExternalApp Only(string appId) => new(appId, "", "", "", "", new Dictionary<string, string>(), []);
+}

@@ -31,14 +31,14 @@ public class ExternalAppComposeTests
     public void The_compose_file_holds_nothing_but_the_template(string? runtime)
     {
         var text = ExternalAppCompose.Write(new("ax1:" + Revision, Deploy(new() { ["API_KEY"] = "k" }, ["https://api.example.com", "https://b.example.com", "https://b.example.com"]),
-            new(), 20001, "line one\nline two\n", runtime));
+            new(), 20001, "line one\nline two\n", runtime, AppId: "of-the-app"));
         var file = Parse(text);
 
         Assert.Equal(["configs", "networks", "services", "volumes"], Keys(file));
         Assert.Equal(["app", "gateway"], Keys(Map(file, "services")));
 
         var app = Map(file, "services", "app");
-        string[] keys = ["cap_drop", "cpus", "environment", "image", "links", "logging", "mem_limit", "memswap_limit", "networks", "pids_limit",
+        string[] keys = ["cap_drop", "cpus", "environment", "image", "labels", "links", "logging", "mem_limit", "memswap_limit", "networks", "pids_limit",
             "pull_policy", "read_only", "restart", "security_opt", "tmpfs", "user", "volumes"];
         Assert.Equal(runtime is null ? keys : [.. keys.Append("runtime").Order(StringComparer.Ordinal)], Keys(app));
         if (runtime is not null) Assert.Equal("runsc", app["runtime"]);
@@ -59,7 +59,7 @@ public class ExternalAppComposeTests
         Assert.Equal("true", Assert.Single(Map(volume, "volume"), v => (string)v.Key == "nocopy").Value);
 
         var gateway = Map(file, "services", "gateway");
-        Assert.Equal(["cap_drop", "configs", "cpus", "image", "logging", "mem_limit", "networks", "pids_limit", "ports", "restart", "security_opt"], Keys(gateway));
+        Assert.Equal(["cap_drop", "configs", "cpus", "image", "labels", "logging", "mem_limit", "networks", "pids_limit", "ports", "restart", "security_opt"], Keys(gateway));
         Assert.Equal((ExternalAppCompose.GatewayImage, "1", "64m", "64"), (gateway["image"], gateway["cpus"], gateway["mem_limit"], gateway["pids_limit"]));
         Assert.Matches(@"\Ahaproxy:\d+\.\d+\.\d+-alpine@sha256:[0-9a-f]{64}\z", ExternalAppCompose.GatewayImage);
         Assert.Equal(["ALL"], Texts(gateway["cap_drop"]));
@@ -77,10 +77,12 @@ public class ExternalAppComposeTests
 
         Assert.Equal(["inner", "outer"], Keys(Map(file, "networks")));
         var inner = Map(file, "networks", "inner");
-        Assert.Equal(["driver_opts", "enable_ipv6", "internal"], Keys(inner));
+        Assert.Equal(["driver_opts", "enable_ipv6", "internal", "labels"], Keys(inner));
         Assert.Equal(("true", "false"), (inner["internal"], inner["enable_ipv6"]));
         Assert.Equal("isolated", Assert.Single(Map(inner, "driver_opts"), o => (string)o.Key == "com.docker.network.bridge.gateway_mode_ipv4").Value);
-        Assert.Empty(Map(file, "networks", "outer"));
+        Assert.Equal(["labels"], Keys(Map(file, "networks", "outer")));
+        foreach (var labelled in new[] { app, gateway, inner, Map(file, "networks", "outer") })
+            Assert.Equal(("aspireui.external", "of-the-app"), Assert.Single(Map(labelled, "labels")) is var l ? (l.Key, l.Value) : default);
         Assert.Equal(["data"], Keys(Map(file, "volumes")));
         Assert.Empty(Map(file, "volumes", "data"));
         Assert.Equal("line one\nline two\n", Assert.Single(Map(file, "configs", "gateway"), c => (string)c.Key == "content").Value);

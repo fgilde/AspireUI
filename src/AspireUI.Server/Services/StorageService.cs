@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using AspireUI.Server.Models;
+using AspireUI.Server.Services.ExternalApps;
 
 namespace AspireUI.Server.Services;
 
@@ -15,17 +17,27 @@ public record StorageReport(long TotalBytes, long ReclaimableBytes, long InUseBy
     List<StorageGroup> Groups, List<StorageItem> InUse, string? Error = null);
 
 /// <summary>
+/// What is known of external apps. <c>Apps</c>: the start of the names of an app's things, like <c>ax0123456789ab</c>, and its
+/// external id. <c>Environments</c>: those there are, like <c>ax0123456789ab-live</c>. <c>ImageIds</c>: images the apps need, by
+/// id. <c>Networks</c>: their names, and the app they are labelled with.
+/// </summary>
+public record StorageExternalApps(IReadOnlyDictionary<string, string> Apps, IReadOnlySet<string> Environments,
+    IReadOnlyList<string> ImageIds, IReadOnlyList<(string Name, string AppId)> Networks);
+
+/// <summary>
 /// What Docker is holding on to, and which of it is still wanted. `docker system df -v` answers the
 /// first question in one call — per-image unique size, per-volume size, and the compose labels that
 /// answer the second: anything belonging to a deployment stays, running or stopped, because a
 /// stopped app that loses its image and its data has not been stopped, it has been deleted.
 /// </summary>
-public class StorageService(DeployService deploy, DeploymentStore deployments, StackStore stacks)
+public class StorageService(DeployService deploy, DeploymentStore deployments, StackStore stacks, ExternalAppStore external)
 {
     public const string Images = "images";
     public const string Containers = "containers";
     public const string Volumes = "volumes";
     public const string BuildCache = "buildcache";
+    /// <summary>Those of external apps only, to be seen: this page removes no network.</summary>
+    public const string Networks = "networks";
 
     /// <summary>What auto-clean touches unless somebody says otherwise: never data.</summary>
     public static readonly string[] SafeKinds = [Images, Containers, BuildCache];
@@ -38,12 +50,35 @@ public class StorageService(DeployService deploy, DeploymentStore deployments, S
         if (!raw.Ok || json is null)
             return new StorageReport(0, 0, 0, [], [], Trim(raw.Log) is { Length: > 0 } m ? m : "docker did not answer");
 
+        // Which images they need cannot be read off the list above. Without an answer nothing is offered.
+        if (External() is not { } apps) return new StorageReport(0, 0, 0, [], [], "docker did not say what belongs to external apps");
+
         return Classify(json,
             deployments.List().Select(d => d.Project).Where(p => !string.IsNullOrWhiteSpace(p)),
             PlannedVolumes(),
             self => new DockerService(deploy).IsProtectedContainer(self.Id, self.Name),
-            CacheReclaimable());
+            CacheReclaimable(), apps);
     }
+
+    private StorageExternalApps? External()
+    {
+        var apps = external.ListAllApps();
+        if (ImageIds(deploy.Docker(".", $"image ls --quiet --no-trunc --filter label={ExternalAppBuilder.Label}")) is not { } images) return null;
+        if (apps.Count > 0)
+        {
+            if (ImageIds(deploy.Docker(".", $"image inspect --format \"{{{{.Id}}}}\" {ExternalAppCompose.GatewayImage} {ExternalAppBuilder.BuilderImage} "
+                + $"{ExternalAppBuilder.ProxyImage} {HostCapabilities.ProbeImage}")) is not { } shared) return null;
+            images.AddRange(shared);
+        }
+        var networks = deploy.Docker(".", $"network ls --filter label={ExternalAppBuilder.Label} --format \"{{{{json .}}}}\"");
+        if (!networks.Ok) return null;
+        return new(apps.ToDictionary(a => BaseName(a.Id), a => a.ExternalId),
+            apps.SelectMany(a => external.ListEnvironments(a.Id)).Select(e => ExternalAppStore.DockerName(e.AppId, e.Name)).ToHashSet(), images,
+            [.. networks.Log.Split('\n').Where(l => l.TrimStart().StartsWith('{')).Select(l => JsonDocument.Parse(l).RootElement)
+                .Select(n => (S(n, "Name"), Label(S(n, "Labels"), ExternalAppBuilder.Label) ?? ""))]);
+    }
+
+    private static string BaseName(string appId) => ExternalAppBuilder.NamePrefix + appId[..12];
 
     /// <summary>
     /// What the build cache really gives back. Its records share layers, so adding their sizes up
@@ -74,7 +109,8 @@ public class StorageService(DeployService deploy, DeploymentStore deployments, S
     /// without a docker to ask. Everything that stays, stays because one of these says so.
     /// </summary>
     public static StorageReport Classify(string json, IEnumerable<string> deploymentProjects,
-        IEnumerable<string> plannedVolumes, Func<(string Id, string Name), bool> isSelf, long? cacheReclaimable = null)
+        IEnumerable<string> plannedVolumes, Func<(string Id, string Name), bool> isSelf, long? cacheReclaimable = null,
+        StorageExternalApps? external = null)
     {
         JsonElement df;
         try { df = JsonDocument.Parse(json).RootElement.Clone(); }
@@ -83,18 +119,59 @@ public class StorageService(DeployService deploy, DeploymentStore deployments, S
         var projects = deploymentProjects.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var planned = plannedVolumes.ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        var (imageGroup, imagesInUse) = ImageGroup(df);
-        var (containerGroup, containersInUse) = ContainerGroup(df, projects, isSelf);
-        var (volumeGroup, volumesInUse) = VolumeGroup(df, projects, planned);
+        var (imageGroup, imagesInUse) = ImageGroup(df, external);
+        var (containerGroup, containersInUse) = ContainerGroup(df, projects, isSelf, external);
+        var (volumeGroup, volumesInUse) = VolumeGroup(df, projects, planned, external);
         var cacheGroup = CacheGroup(df, cacheReclaimable);
 
         var groups = new List<StorageGroup> { imageGroup, containerGroup, volumeGroup, cacheGroup };
         var inUse = imagesInUse.Concat(containersInUse).Concat(volumesInUse).ToList();
+        foreach (var (name, appId) in external?.Networks ?? [])
+        {
+            var (app, reason) = OfExternalApp(external, name, $"{ExternalAppBuilder.Label}={appId}")!.Value;
+            inUse.Add(new StorageItem(Networks, name, name, "", 0, reason, true, app));
+        }
         return new StorageReport(
             groups.Sum(g => g.Bytes) + inUse.Sum(i => i.Bytes),
             groups.Sum(g => g.Bytes),
             inUse.Sum(i => i.Bytes),
             groups, inUse);
+    }
+
+    /// <summary>
+    /// The ids docker wrote, one on a line. An image that is not there has none, and docker calls that an error. Null for
+    /// any other error.
+    /// </summary>
+    public static List<string>? ImageIds(DeployResult said)
+    {
+        var lines = said.Log.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToLookup(l => Regex.IsMatch(l, @"\Asha256:[0-9a-f]{64}\z"));
+        var known = lines[false].Any() && lines[false].All(l => l.Contains("no such image", StringComparison.OrdinalIgnoreCase));
+        return said.Ok || known ? [.. lines[true]] : null;
+    }
+
+    /// <summary>
+    /// The external app a thing belongs to, by its label or by a name only their things have; null when it is none's. Such a
+    /// thing is never offered, also when this server does not know the app: it can be another server's, or data whose app
+    /// was removed, and only an operator can say that nobody wants it.
+    /// </summary>
+    private static (string? App, string Reason)? OfExternalApp(StorageExternalApps? external, string name, string labels)
+    {
+        var shape = Regex.Match(name, @"\A(ax[0-9a-f]{12})(?:(-live|-preview)(?:[_-].*)?|-builder|-proxy|-cache|-build|:[0-9a-f]{64})\z");
+        var label = Label(labels, ExternalAppBuilder.Label);
+        if (!shape.Success && label is null) return null;
+        var start = shape.Success ? shape.Groups[1].Value : ExternalAppStore.IsAppId(label) ? BaseName(label!) : "";
+        var app = external?.Apps.GetValueOrDefault(start);
+        var data = shape.Success && name.EndsWith("_data", StringComparison.Ordinal);
+        if (app is null) return (null, $"{(data ? "data of" : "belongs to")} an external app this server does not know (any more)");
+        return (app, data && !external!.Environments.Contains(start + shape.Groups[2].Value)
+            ? $"data the external app '{app}' left when this environment was removed" : $"belongs to the external app '{app}'");
+    }
+
+    // Docker's list has the first digits only, with or without "sha256:" in front.
+    private static bool IsNeeded(StorageExternalApps? external, string id)
+    {
+        var digits = id.StartsWith("sha256:", StringComparison.Ordinal) ? id[7..] : id;
+        return digits.Length >= 12 && external?.ImageIds.Any(i => i["sha256:".Length..].StartsWith(digits, StringComparison.Ordinal)) == true;
     }
 
     /// <summary>
@@ -111,7 +188,7 @@ public class StorageService(DeployService deploy, DeploymentStore deployments, S
         return names;
     }
 
-    private static (StorageGroup, List<StorageItem>) ImageGroup(JsonElement df)
+    private static (StorageGroup, List<StorageItem>) ImageGroup(JsonElement df, StorageExternalApps? external)
     {
         var free = new List<StorageItem>();
         var kept = new List<StorageItem>();
@@ -122,17 +199,18 @@ public class StorageService(DeployService deploy, DeploymentStore deployments, S
             var name = repo is "<none>" or "" ? "<untagged>" : tag is "<none>" or "" ? repo : $"{repo}:{tag}";
             // UniqueSize is what actually comes back: layers shared with another image do not.
             var bytes = Bytes(S(e, "UniqueSize") is { Length: > 0 } u && u != "N/A" ? u : S(e, "Size"));
-            var used = int.TryParse(S(e, "Containers"), out var c) && c > 0;
+            var ofApp = OfExternalApp(external, name, "") ?? (IsNeeded(external, S(e, "ID")) ? (null, "external apps need this image") : null);
+            var used = int.TryParse(S(e, "Containers"), out var c) && c > 0 || ofApp is not null;
             var item = new StorageItem(Images, S(e, "ID"), name, S(e, "Size"), bytes,
-                used ? $"{c} container(s) use it" : repo is "<none>" ? "untagged leftover of a build" : "no container uses it",
-                used, Age: S(e, "CreatedSince"), Created: When(S(e, "CreatedAt")));
+                ofApp is { } app ? app.Reason : used ? $"{c} container(s) use it" : repo is "<none>" ? "untagged leftover of a build" : "no container uses it",
+                used, ofApp?.App, Age: S(e, "CreatedSince"), Created: When(S(e, "CreatedAt")));
             (used ? kept : free).Add(item);
         }
         return (new StorageGroup(Images, "Images", "Images no container refers to. Pulling one again costs only the download.",
             free.Sum(i => i.Bytes), [.. free.OrderByDescending(i => i.Bytes)]), kept);
     }
 
-    private static (StorageGroup, List<StorageItem>) ContainerGroup(JsonElement df, HashSet<string> projects, Func<(string, string), bool> isSelf)
+    private static (StorageGroup, List<StorageItem>) ContainerGroup(JsonElement df, HashSet<string> projects, Func<(string, string), bool> isSelf, StorageExternalApps? external)
     {
         var free = new List<StorageItem>();
         var kept = new List<StorageItem>();
@@ -147,6 +225,11 @@ public class StorageService(DeployService deploy, DeploymentStore deployments, S
             var self = isSelf((id, name));
             var bytes = Bytes(S(e, "Size"));
 
+            if (!self && OfExternalApp(external, name, S(e, "Labels")) is { } app)
+            {
+                kept.Add(new StorageItem(Containers, id, name, S(e, "Image"), bytes, app.Reason, true, app.App, S(e, "CreatedAt")));
+                continue;
+            }
             if (running || hosted || self)
             {
                 kept.Add(new StorageItem(Containers, id, name, S(e, "Image"), bytes,
@@ -161,7 +244,7 @@ public class StorageService(DeployService deploy, DeploymentStore deployments, S
             free.Sum(i => i.Bytes), [.. free.OrderByDescending(i => i.Bytes)]), kept);
     }
 
-    private static (StorageGroup, List<StorageItem>) VolumeGroup(JsonElement df, HashSet<string> projects, HashSet<string> planned)
+    private static (StorageGroup, List<StorageItem>) VolumeGroup(JsonElement df, HashSet<string> projects, HashSet<string> planned, StorageExternalApps? external)
     {
         var free = new List<StorageItem>();
         var kept = new List<StorageItem>();
@@ -175,6 +258,11 @@ public class StorageService(DeployService deploy, DeploymentStore deployments, S
             var bytes = Bytes(S(e, "Size"));
             var anonymous = Label(S(e, "Labels"), "com.docker.volume.anonymous") is not null;
 
+            if (OfExternalApp(external, name, S(e, "Labels")) is { } app)
+            {
+                kept.Add(new StorageItem(Volumes, name, name, S(e, "Driver"), bytes, app.Reason, true, app.App));
+                continue;
+            }
             if (links > 0 || hosted || wanted || DockerService.IsProtectedVolume(name))
             {
                 kept.Add(new StorageItem(Volumes, name, name, S(e, "Driver"), bytes,

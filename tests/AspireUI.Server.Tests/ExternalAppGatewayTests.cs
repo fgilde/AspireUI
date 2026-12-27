@@ -266,8 +266,8 @@ public class ExternalAppGatewayTests
         Assert.Null(ExternalAppGateway.Reach(["http://10.0.0.7:9001"], ofToken));
         Assert.Null(ExternalAppGateway.Reach(["https://nas.example.com:8443"], ofToken));
         Assert.Equal((1, 0), ExternalAppGateway.Reach(["https://nas.example.com"], []) is { } other ? (other.Names.Count, other.Private.Count) : default);
-        Assert.NotNull(ExternalAppService.Problem(ExternalAppComposeTests.Deploy(hosts: ["http://10.0.0.7:9000"]), []));
-        Assert.Null(ExternalAppService.Problem(ExternalAppComposeTests.Deploy(hosts: ["http://10.0.0.7:9000"]), ofToken));
+        Assert.NotNull(ExternalAppService.Problem(ExternalAppComposeTests.Deploy(hosts: ["http://10.0.0.7:9000"]), [], 1024));
+        Assert.Null(ExternalAppService.Problem(ExternalAppComposeTests.Deploy(hosts: ["http://10.0.0.7:9000"]), ofToken, 1024));
     }
 
     // As HAProxy compares (manual, 7.1.6): an IPv4 address with the IPv6 ranges as ::ffff:a.b.c.d, and an IPv6 address

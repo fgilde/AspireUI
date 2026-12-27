@@ -212,7 +212,7 @@ public static class ExternalAppEndpoints
                     + $"of {MaxBodyBytes / 1024} KB at most.");
             var deploy = new ExternalDeploy(body.Revision ?? "", body.Port ?? 0, body.HealthPath, body.Hosts?.Select(h => h ?? "").ToList() ?? [],
                 body.Env?.ToDictionary(e => e.Key, e => e.Value!) ?? [], body.Cpus, body.MemoryMb, body.DataMb);
-            if (ExternalAppService.Problem(deploy, Token(ctx).PrivateOrigins) is { } problem) return Invalid(problem);
+            if (ExternalAppService.Problem(deploy, Token(ctx).PrivateOrigins, Token(ctx).Limits.DataMb) is { } problem) return Invalid(problem);
             await Ready(ctx);
             return Results.Json(EnvironmentView(await service.DeployAsync(Token(ctx), found, environment, deploy, ctx.RequestAborted)),
                 statusCode: StatusCodes.Status202Accepted);

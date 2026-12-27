@@ -15,7 +15,7 @@ public class ExternalAppServiceTests
 {
     private static string Revision(char c) => new(c, 64);
 
-    private sealed class Bench : IDisposable
+    internal sealed class Bench : IDisposable
     {
         public string Root { get; } = Directory.CreateTempSubdirectory("aspireui-ext-").FullName;
         public ConcurrentQueue<string[]> Runs { get; } = new();
@@ -42,13 +42,13 @@ public class ExternalAppServiceTests
             Service = New(docker);
         }
 
-        private static readonly DeployTarget Target = new("local", "This machine", TargetKind.Local);
+        public static readonly DeployTarget Target = new("local", "This machine", TargetKind.Local);
 
         public ExternalAppService New(ExternalDocker? docker = null) => new(Store, Builder, _ => Target, docker ?? Docker, Path.Combine(Root, "run"), _ => UsedPorts,
             answers: docker is null ? (_, e, _) => Task.FromResult(Answering(e.Spec.Revision)) : (_, _, _) => Task.FromResult(true),
             namePrefix: "axtest-", patience: TimeSpan.FromMilliseconds(300), log: Log.Enqueue);
 
-        private DeployResult Docker(DeployTarget target, IReadOnlyDictionary<string, string> env, Action<string>? line, CancellationToken stop, string[] argv)
+        public DeployResult Docker(DeployTarget target, IReadOnlyDictionary<string, string> env, Action<string>? line, CancellationToken stop, string[] argv)
         {
             Runs.Enqueue(argv);
             Before(argv, stop);
@@ -84,7 +84,7 @@ public class ExternalAppServiceTests
             Before = (argv, stop) =>
             {
                 var said = string.Join(' ', argv);
-                if (said == $"rm --force {project}-owner") { Answers.TryRemove(run, out _); Answers.TryRemove(volume, out _); }
+                if (said.StartsWith($"rm --force {project}-owner")) { Answers.TryRemove(run, out _); Answers.TryRemove(volume, out _); }
                 if (!first || !said.StartsWith(run)) return;
                 first = false;
                 Answers[run] = new(false, "the container name is already in use");
@@ -445,7 +445,7 @@ public class ExternalAppServiceTests
     [Fact]
     public void Each_bound_of_a_deploy_holds_at_the_number_itself()
     {
-        static bool Ok(ExternalDeploy deploy) => ExternalAppService.Problem(deploy, []) is null;
+        static bool Ok(ExternalDeploy deploy) => ExternalAppService.Problem(deploy, [], 1024) is null;
         var plain = ExternalAppComposeTests.Deploy();
         ExternalDeploy Hosts(int n) => plain with { Hosts = [.. Enumerable.Range(1, n).Select(i => $"https://h{i}.example.com")] };
         ExternalDeploy Variables(int n) => plain with { Env = Enumerable.Range(1, n).ToDictionary(i => $"V{i}", _ => "v") };
@@ -559,7 +559,7 @@ public class ExternalAppServiceTests
 
         await Task.Run(() => bench.Service.Remove(app, "live", data: false));
 
-        Assert.Equal([$"rm --force {p}-owner", $"compose {p} down --timeout 5 --remove-orphans", $"network rm --force {p}_inner {p}_outer"], bench.Lines.Skip(before));
+        Assert.Equal([$"compose {p} down --timeout 5 --remove-orphans", $"network rm --force {p}_inner {p}_outer", $"rm --force {p}-owner {p}-size"], bench.Lines.Skip(before));
         Assert.Equal("preview", Assert.Single(bench.Store.ListEnvironments(app.Id)).Name);
         Assert.False(Directory.Exists(Path.Combine(bench.Root, "run", app.Id, "live")));
 
@@ -568,7 +568,7 @@ public class ExternalAppServiceTests
         bench.Service.Remove(app, "live", data: false);
         Assert.Equal(before, bench.Runs.Count);
         bench.Service.Remove(app, "live", data: true);
-        Assert.Equal([$"rm --force {p}-owner", $"volume rm --force {p}_data"], bench.Lines.Skip(before));
+        Assert.Equal([$"rm --force {p}-owner {p}-size", $"volume rm --force {p}_data"], bench.Lines.Skip(before));
     }
 
     [Theory]
@@ -682,7 +682,7 @@ public class ExternalAppServiceTests
 
     // ---- with docker
 
-    private static string Docker(params string[] argv)
+    internal static string Docker(params string[] argv)
     {
         var result = new DeployService().RunArgv(120_000, argv);
         Assert.True(result.Ok, string.Join(' ', argv) + ": " + result.Log);
@@ -690,7 +690,7 @@ public class ExternalAppServiceTests
     }
 
     // The image is built here and not by the builder, which has tests of its own.
-    private static async Task WithDocker(string command, Func<Bench, ExternalApp, string, Task> test)
+    internal static async Task WithDocker(string command, Func<Bench, ExternalApp, string, Task> test)
     {
         var runner = new DeployService();
         using var bench = new Bench(docker: (_, env, line, stop, argv) => runner.WithEnvironment(env).RunArgv(line, stop, argv));
@@ -793,6 +793,10 @@ public class ExternalAppEnvironmentEndpointTests(ExternalAppFactory f) : IClassF
         Assert.DoesNotContain("env-secret", text);
         await State(client, "running");
 
+        var before = f.Builds.Runs.Count;
+        (await client.GetAsync("/api/external/apps")).EnsureSuccessStatusCode();
+        Assert.Equal(before, f.Builds.Runs.Count);   // a list asks no docker
+
         Assert.Equal("one\ntwo", await client.GetStringAsync(Route + "live/logs?tail=2"));
         Assert.StartsWith("text/plain", (await client.GetAsync(Route + "live/logs")).Content.Headers.ContentType!.ToString());
         Assert.Contains(f.Builds.Runs, r => r.Argv.Contains("200") && r.Argv.Contains("logs"));
@@ -862,6 +866,7 @@ public class ExternalAppEnvironmentEndpointTests(ExternalAppFactory f) : IClassF
         """{"revision":"R","port":8080,"memoryMb":0}""",
         """{"revision":"R","port":8080,"memoryMb":-1}""",
         """{"revision":"R","port":8080,"dataMb":0}""",
+        """{"revision":"R","port":8080,"dataMb":1025}""",   // more than the token allows
         """{"revision":"R","port":8080,"pids":0}""",
         """{"revision":"R","port":8080,"privileged":true}""",
         """{"revision":"R","port":8080,"volumes":["/:/host"]}""",

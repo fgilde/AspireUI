@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.Text.Json;
 using AspireUI.Server.Models;
 using AspireUI.Server.Services;
+using AspireUI.Server.Services.ExternalApps;
 
 namespace AspireUI.Server.Endpoints;
 
@@ -94,7 +95,7 @@ public static class StackEndpoints
         // Storage: what docker is holding, what of it is still wanted, and removing the rest. The
         // report is read again inside the clean, so an id that became busy in between is refused
         // rather than removed on the strength of a page somebody left open.
-        var storage = new StorageService(deploy, deployments, store);
+        var storage = new StorageService(deploy, deployments, store, app.Services.GetRequiredService<ExternalAppStore>());
         var storageGrp = app2.MapGroup("/storage").RequirePerm(Perm.Docker);
         storageGrp.MapGet("/", () => Results.Ok(storage.Report()));
         storageGrp.MapPost("/clean", (StorageCleanRequest b) =>

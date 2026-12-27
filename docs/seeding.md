@@ -174,7 +174,7 @@ refused too, not ignored.
 | `hosts` | Up to 50 origins such as `https://api.example.com`: lower case, no other port, no path, no address in numbers. Also private origins of the token, as they stand there |
 | `env` | Up to 100 variables, each value up to 16,384 characters, the whole body up to 64 KB. The values are stored encrypted and never returned. `PORT` and `DATA_DIR` (`/data`) are set by AspireUI and cannot be sent |
 | `cpus`, `memoryMb` | From 0.01 CPUs and 6 MB up to the limits of the token (0.5 and 512). More than the token allows becomes the limit of the token, as does a value left out; zero and less is refused |
-| `dataMb` | More than zero. It is stored, but the size of `/data` is **not limited** yet |
+| `dataMb` | From 1 MB up to the limit of the token (1024), which holds when it is left out. More than that is refused. See [below](#the-data-limit) for what happens to an app that keeps more |
 
 The number of processes is always the one of the token (`pids`, 128). A container is made of one fixed template. The app
 runs as user 10001 without any capability and without a way to gain one. Its file system is read-only, except `/tmp`
@@ -182,19 +182,74 @@ runs as user 10001 without any capability and without a way to gain one. Its fil
 attached to an isolated network of its own, together with a gateway, which is the only thing with a published port. The
 app gets no folder and no device of the Docker host, no Docker socket and no swap. At most 10 MB of its log are kept.
 
-An environment is `deploying`, `running`, `stopped` or `failed`. It is `running` once the health path answers with 2xx or
+An environment is `deploying`, `running`, `unhealthy`, `stopped` or `failed`. It is `running` once the health path answers with 2xx or
 3xx within 60 seconds, asked through the gateway; without a path any answer of the app counts. Otherwise it is `failed`,
 `reason` holds the last 20 lines of the log, and the version before it is started again with its own settings. With no
 version before it, the app is stopped. While an environment is being changed, another deploy or start gets `409`; a stop
-or a removal ends the deploy. A deploy that a restart of AspireUI cuts off is `failed` and has to be sent again.
+or a removal ends the deploy. A deploy that a restart of AspireUI cuts off is `failed`; send it again, or see [below](#after-a-restart-of-aspireui).
 
-A stopped app stays stopped, also after a restart of AspireUI, and deploying the same revision again does not start it:
+An app that was stopped with `stop` stays stopped, also after a restart of AspireUI, and deploying the same revision again does not start it:
 that takes a start or another revision. `live` and `preview` have a `/data` of their own each. It survives deploys and the
 removal of the environment, unless that is asked for with `data=true`, and goes when the whole app is deleted.
 
 `ASPIREUI_EXTERNAL_APPS_RUNTIME` names another container runtime for the apps, such as gVisor's `runsc`, which puts a
 kernel of its own between the app and the Docker host. The runtime has to be installed there. When it does not work,
 `GET /api/external/info` says so, and nothing new is built or run.
+
+##### What the state shows
+
+Every ten seconds AspireUI asks each Docker host once what runs there and writes the answer down. A request for the state
+reads what is written there and asks nobody, so it can be about ten seconds old.
+
+| State | Seen by a look |
+| --- | --- |
+| `running` | Its containers run, and the app answered when it was last asked |
+| `unhealthy` | It keeps restarting, a part of it does not run, or the app does not answer its health path. `reason` says which |
+| `stopped` | None of its containers runs |
+
+Whether the containers run is asked at every look. The app itself is asked through its gateway: once a minute while it is
+well, at every look while it is not. `checkedAt` is the last time it answered. A `failed` environment keeps its state and
+its `reason` until the next deploy, start or stop, also when the version before it runs.
+
+When the Docker host does not answer, nothing is concluded from that: the state stays as it was last seen, and `reason` says
+`Not asked since …` with the time of the last answer.
+
+##### The data limit
+
+The size of each `/data` is measured every five minutes while the app runs. An app that keeps more than its limit is
+stopped, with the `reason` `The app keeps more than 1024 MB in /data.` A start is refused with `409` and the same sentence
+then, and so is a deploy with the same limit or a lower one, also of another revision. It runs again after
+
+- a deploy with a higher `dataMb`, as far as the token allows. When the revision is the one that was stopped, a start has
+  to follow; or
+- the removal of the environment with `data=true` and a new deploy. That deletes the data.
+
+This is a look every five minutes and not a quota of the disk: an app that writes fast can pass the limit in between, and
+fill the disk of the Docker host. When a size cannot be measured, the app goes on and the server's log says so. An app can
+bring that about, for example by adding and deleting files all the time. For apps you do not trust, use a Docker host of
+its own.
+
+##### After a restart of AspireUI
+
+Apps go on while AspireUI is restarted. Afterwards it starts what was running or was meant to and does not run any more, one
+app after the other on each Docker host, and not before that host has said what runs there. A start that fails is tried
+again after 1, 2, 4 minutes and so on, up to once an hour. The same holds for a deploy that the restart cut off, if nothing
+of its environment runs. What was stopped, by hand or for its data, is not started.
+
+It also removes the containers and networks a removal left behind, ten minutes after the removal. It does so only for
+environments it removed itself and has in its records as removed, and never with their data. Containers of external apps it
+knows nothing of, such as those of another AspireUI on the same Docker host, are left alone and named in the server's log.
+
+##### On the storage page
+
+**Storage** lists the images, containers, volumes and networks of external apps under **Kept**, with the id of the app. They
+cannot be selected there, and neither the automatic clean-up nor **Build cache** touches them: the builders of external apps
+keep a cache of their own. That also holds for the data of an environment that was removed without `data=true`, and for what
+belongs to an app this AspireUI does not know. Such volumes stay until the app is deleted, or until you remove them with
+Docker yourself. The page is about the Docker host AspireUI runs on, not about other targets.
+
+How far this section holds: all of it was tested against a stand-in for Docker and has not been run against a Docker
+engine yet.
 
 #### What an app may reach
 

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -34,11 +35,14 @@ public class ExternalAppStore
                 log TEXT NOT NULL, image TEXT, error TEXT, created_at TEXT NOT NULL, finished_at TEXT, PRIMARY KEY (app_id, revision));
             CREATE TABLE IF NOT EXISTS external_environments (app_id TEXT NOT NULL, name TEXT NOT NULL, revision TEXT NOT NULL,
                 state TEXT NOT NULL, reason TEXT, host_port INTEGER NOT NULL, gateway_key_ref TEXT NOT NULL, spec TEXT NOT NULL,
-                wanted INTEGER NOT NULL, checked_at TEXT, good TEXT, PRIMARY KEY (app_id, name));
+                wanted INTEGER NOT NULL, checked_at TEXT, good TEXT, over_mb INTEGER, PRIMARY KEY (app_id, name));
+            CREATE TABLE IF NOT EXISTS external_removed (app_id TEXT NOT NULL, name TEXT NOT NULL, external_id TEXT NOT NULL,
+                removed_at TEXT NOT NULL, over_mb INTEGER, PRIMARY KEY (app_id, name));
             """);
         // Tables made by an earlier build have no such column yet.
         AddColumn("external_tokens", "seeded", "INTEGER NOT NULL DEFAULT 0");
         AddColumn("external_environments", "good", "TEXT");
+        AddColumn("external_environments", "over_mb", "INTEGER");
     }
 
     private void AddColumn(string table, string name, string type)
@@ -52,7 +56,7 @@ public class ExternalAppStore
     public static bool IsExternalId(string? value) => value is not null && Regex.IsMatch(value, @"\A[a-z0-9-]{1,64}\z");
     public static bool IsRevision(string? value) => value is not null && Regex.IsMatch(value, @"\A[0-9a-f]{64}\z");
     public static bool IsEnvironment(string? value) => value is "live" or "preview";
-    private static bool IsAppId(string? value) => value is not null && Regex.IsMatch(value, @"\A[0-9a-f]{32}\z");
+    public static bool IsAppId(string? value) => value is not null && Regex.IsMatch(value, @"\A[0-9a-f]{32}\z");
 
     public static string NewAppId() => Guid.NewGuid().ToString("n");
 
@@ -230,11 +234,13 @@ public class ExternalAppStore
         {
             var references = ListEnvironments(id).SelectMany(References).ToList();
             With("""
+                INSERT OR REPLACE INTO external_removed (app_id,name,external_id,removed_at,over_mb)
+                    SELECT a.id, e.value, a.external_id, $n, NULL FROM external_apps a, json_each('["live","preview"]') e WHERE a.id=$i;
                 DELETE FROM secrets WHERE 'sec:' || id IN (SELECT value FROM json_each($r));
                 DELETE FROM external_environments WHERE app_id=$i;
                 DELETE FROM external_builds WHERE app_id=$i;
                 DELETE FROM external_apps WHERE id=$i;
-                """, [("$i", id), ("$r", ToJson(references))], cmd =>
+                """, [("$i", id), ("$n", Now()), ("$r", ToJson(references))], cmd =>
             {
                 using var all = cmd.Connection!.BeginTransaction();
                 cmd.Transaction = all;
@@ -306,10 +312,10 @@ public class ExternalAppStore
             {
                 Spec = Kept(environment.Spec), Good = environment.Good is { } good ? good with { Spec = Kept(good.Spec) } : null,
             };
-            Execute($"INSERT OR REPLACE INTO external_environments ({EnvironmentColumns}) VALUES ($a,$n,$r,$s,$w,$p,$g,$d,$y,$c,$l)",
+            Execute($"INSERT OR REPLACE INTO external_environments ({EnvironmentColumns}) VALUES ($a,$n,$r,$s,$w,$p,$g,$d,$y,$c,$l,$o)",
                 ("$a", saved.AppId), ("$n", saved.Name), ("$r", saved.Revision), ("$s", saved.State), ("$w", saved.Reason),
                 ("$p", saved.HostPort), ("$g", saved.GatewayKeyRef), ("$d", ToJson(saved.Spec)), ("$y", saved.Wanted ? 1 : 0),
-                ("$c", saved.CheckedAt), ("$l", saved.Good is null ? null : ToJson(saved.Good)));
+                ("$c", saved.CheckedAt), ("$l", saved.Good is null ? null : ToJson(saved.Good)), ("$o", saved.OverMb));
             if (before is not null) Forget(References(before).Except(References(saved)));
             return saved;
         }
@@ -319,15 +325,31 @@ public class ExternalAppStore
         Execute("UPDATE external_environments SET state=$s, reason=$w, checked_at=$c WHERE app_id=$a AND name=$n",
             ("$a", appId), ("$n", name), ("$s", state), ("$w", reason), ("$c", checkedAt));
 
-    public void DeleteEnvironment(string appId, string name)
+    /// <param name="data">Its data went too. Otherwise the limit it was over stays known.</param>
+    public void DeleteEnvironment(string appId, string name, bool data)
     {
         lock (_writes)
         {
             var before = GetEnvironment(appId, name);
+            // First, so that a server that ends in between still knows both. A row counts more than this.
+            // ponytail: these stay for good, a few bytes each; drop those older than a year if they ever count
+            Execute("""
+                INSERT OR REPLACE INTO external_removed (app_id,name,external_id,removed_at,over_mb)
+                SELECT id, $n, external_id, $t, $o FROM external_apps WHERE id=$a
+                """, ("$a", appId), ("$n", name), ("$t", Now()), ("$o", data ? null : before?.OverMb));
             Execute("DELETE FROM external_environments WHERE app_id=$a AND name=$n", ("$a", appId), ("$n", name));
             if (before is not null) Forget(References(before));
         }
     }
+
+    /// <summary>
+    /// When an environment that is not there was removed on purpose; null when this server knows nothing of that: it may
+    /// belong to another server, or to a database that is not this one any more.
+    /// </summary>
+    public ExternalRemoved? Removed(string appId, string name) =>
+        Query("SELECT external_id,removed_at,over_mb FROM external_removed WHERE app_id=$a AND name=$n",
+            r => new ExternalRemoved(r.GetString(0), DateTimeOffset.Parse(r.GetString(1), CultureInfo.InvariantCulture), r.IsDBNull(2) ? null : r.GetInt32(2)),
+            ("$a", appId), ("$n", name)).FirstOrDefault();
 
     // ---- secrets
 
@@ -359,7 +381,7 @@ public class ExternalAppStore
     private const string TokenColumns = "id,name,prefix,created_at,last_used,limits,private_origins,target_id";
     private const string AppColumns = "id,token_id,external_id,name,owner,labels,keep";
     private const string BuildColumns = "app_id,revision,state,log,image,error,created_at,finished_at";
-    private const string EnvironmentColumns = "app_id,name,revision,state,reason,host_port,gateway_key_ref,spec,wanted,checked_at,good";
+    private const string EnvironmentColumns = "app_id,name,revision,state,reason,host_port,gateway_key_ref,spec,wanted,checked_at,good,over_mb";
 
     private static ExternalToken ReadToken(SqliteDataReader r) => new(r.GetString(0), r.GetString(1), r.GetString(2),
         r.GetString(3), Text(r, 4), FromJson<ExternalAppLimits>(r.GetString(5)), FromJson<List<string>>(r.GetString(6)), Text(r, 7));
@@ -372,7 +394,7 @@ public class ExternalAppStore
 
     private static ExternalEnvironment ReadEnvironment(SqliteDataReader r) => new(r.GetString(0), r.GetString(1), r.GetString(2),
         r.GetString(3), Text(r, 4), r.GetInt32(5), r.GetString(6), FromJson<ExternalDeploy>(r.GetString(7)), r.GetInt32(8) != 0, Text(r, 9),
-        Text(r, 10) is { } good ? FromJson<ExternalGood>(good) : null);
+        Text(r, 10) is { } good ? FromJson<ExternalGood>(good) : null, r.IsDBNull(11) ? null : r.GetInt32(11));
 
     private static string? Text(SqliteDataReader r, int column) => r.IsDBNull(column) ? null : r.GetString(column);
     private static string ToJson<T>(T value) => JsonSerializer.Serialize(value, Json);
