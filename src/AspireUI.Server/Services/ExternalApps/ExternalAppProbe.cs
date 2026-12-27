@@ -76,10 +76,16 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
 
         // Alone, and before any other container: an isolated network has no address of the host, so docker
         // gives the first one, where the host would be, to a container. arping, because a firewall on the
-        // host may drop a ping and leave its ports open. "done" shows that every question was asked.
+        // host may drop a ping and leave its ports open.
+        // Silence is only an answer when the question went out: arping has to say that it sent something,
+        // and the routes have to list the network itself. That ping, nc, arping and getent work at all in
+        // such a container is shown below, against a neighbour that answers.
         var alone = Run("alone", HostCapabilities.ProbeImage, "sh", "-c", $"""
-            arping -c 2 -w 3 -I eth0 {FirstAddress(addresses)} >/dev/null 2>&1 && echo host
-            (ip route; ip -6 route) | grep -q ^default && echo route
+            sent=$(arping -c 2 -w 3 -I eth0 {FirstAddress(addresses)} 2>/dev/null) && echo host
+            echo "$sent" | grep -q "^Sent [1-9]" && echo asked-host
+            routes=$(ip route && ([ ! -e /proc/net/if_inet6 ] || ip -6 route)) \
+                && echo "$routes" | grep -q "dev eth0" && echo asked-route
+            echo "$routes" | grep -q ^default && echo route
             ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1 && echo internet
             nc -z -w 2 1.1.1.1 443 >/dev/null 2>&1 && echo internet
             echo done
@@ -90,24 +96,44 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
         if (seen.Contains("host")) return No($"A container in an isolated network reaches the Docker host. {update}");
         if (seen.Contains("route") || seen.Contains("internet"))
             return No($"A container in an isolated network has a way out of it. {update}");
+        if (!seen.Contains("asked-host")) return NotAsked(ReachesHost, "arping");
+        if (!seen.Contains("asked-route")) return NotAsked(HasWayOut, "ip route");
 
-        // That the linked container answers also shows that the network carries anything at all: without
-        // it "reaches nothing" would be true of a broken one too.
-        var target = Run("target", "--detach", HostCapabilities.ProbeImage, "sleep", "300");
+        // The neighbour that answers: it is found by the name of the link and listens on a port.
+        var target = Run("target", "--detach", HostCapabilities.ProbeImage, "timeout", "300", "nc", "-lk", "-p", "443", "-e", "true");
         if (!target.Ok) return No("A second container did not run in an isolated network: " + Line(target.Log));
-        var app = Run("app", "--link", $"{network}-target:{Alias}", HostCapabilities.ProbeImage, "sh", "-c",
-            $"ping -c 1 -W 2 {Alias} >/dev/null 2>&1 && echo alias; echo done");
+        var app = Run("app", "--link", $"{network}-target:{Alias}", HostCapabilities.ProbeImage, "sh", "-c", $"""
+            ping -c 1 -W 2 {Alias} >/dev/null 2>&1 && echo alias
+            set -- $(getent hosts {Alias}) && [ -n "$1" ] && echo getent
+            arping -c 2 -w 3 -I eth0 "$1" >/dev/null 2>&1 && echo arping
+            nc -z -w 2 {Alias} 443 >/dev/null 2>&1 && echo tcp
+            echo done
+            """.ReplaceLineEndings("\n"));
         seen = Words(app);
         if (!app.Ok || !seen.Contains("done")) return No("A container with a link did not run in an isolated network: " + Line(app.Log));
+        if (!seen.Contains("alias") && seen.Contains("arping")) return NotAsked(HasWayOut, "ping");
         if (!seen.Contains("alias")) return No($"A container does not reach another one by the name of a link. {update}");
+        if (!seen.Contains("getent")) return NotAsked(NameIsKnown, "getent");
+        if (!seen.Contains("arping")) return NotAsked(ReachesHost, "arping");
+        if (!seen.Contains("tcp")) return NotAsked(HasWayOut, "nc");
 
-        var other = Run("other", HostCapabilities.ProbeImage, "sh", "-c", $"getent hosts {Alias} >/dev/null 2>&1 && echo alias; echo done");
+        var other = Run("other", HostCapabilities.ProbeImage, "sh", "-c", $"""
+            getent hosts {Alias} >/dev/null 2>&1 && echo alias
+            getent hosts {network}-target >/dev/null 2>&1 && echo asked-name
+            echo done
+            """.ReplaceLineEndings("\n"));
         seen = Words(other);
         if (!other.Ok || !seen.Contains("done")) return No("A container without a link did not run in an isolated network: " + Line(other.Log));
-        return seen.Contains("alias")
-            ? No($"The name of a link is known to other containers of the network too. {update}")
-            : new(true, null);
+        if (seen.Contains("alias")) return No($"The name of a link is known to other containers of the network too. {update}");
+        return seen.Contains("asked-name") ? new(true, null) : NotAsked(NameIsKnown, "getent");
     }
+
+    private const string ReachesHost = "a container reaches the Docker host";
+    private const string HasWayOut = "a container has a way out";
+    private const string NameIsKnown = "the name of a link is known to others";
+
+    private static ExternalProbeResult NotAsked(string question, string tool) =>
+        No($"Whether {question} could not be asked: {tool} did not work in a container of an isolated network on this host.");
 
     // Where a bridge puts the host.
     private static IPAddress FirstAddress(IPNetwork network)

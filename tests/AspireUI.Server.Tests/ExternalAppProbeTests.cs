@@ -19,10 +19,10 @@ public class ExternalAppProbeTests
             ["buildx"] = new(true, "github.com/docker/buildx v0.29.1"),
             ["network create"] = new(true, "id"),
             ["network inspect"] = new(true, "172.30.0.0/16"),
-            ["alone"] = new(true, "done"),
+            ["alone"] = new(true, "asked-host\nasked-route\ndone"),
             ["target"] = new(true, "id"),
-            ["app"] = new(true, "alias\ndone"),
-            ["other"] = new(true, "done"),
+            ["app"] = new(true, "alias\ngetent\narping\ntcp\ndone"),
+            ["other"] = new(true, "asked-name\ndone"),
         };
 
         public ExternalAppProbe Probe => new((_, _, argv) =>
@@ -91,6 +91,14 @@ public class ExternalAppProbeTests
 
     // An older engine ignores an option it does not know: the network is there and is not isolated.
     [Theory]
+    // A question that could not be asked is no answer: the tool is missing or may not run.
+    [InlineData("alone", true, "asked-route\ndone", "Whether a container reaches the Docker host could not be asked")]
+    [InlineData("alone", true, "asked-host\ndone", "Whether a container has a way out could not be asked")]
+    [InlineData("app", true, "alias\ngetent\ntcp\ndone", "Whether a container reaches the Docker host could not be asked")]
+    [InlineData("app", true, "alias\ngetent\narping\ndone", "Whether a container has a way out could not be asked")]
+    [InlineData("app", true, "getent\narping\ntcp\ndone", "Whether a container has a way out could not be asked: ping")]
+    [InlineData("app", true, "alias\narping\ntcp\ndone", "Whether the name of a link is known to others could not be asked")]
+    [InlineData("other", true, "done", "Whether the name of a link is known to others could not be asked")]
     [InlineData("alone", true, "host\ndone", "reaches the Docker host")]
     [InlineData("alone", true, "route\ndone", "a way out")]
     [InlineData("alone", true, "internet\ndone", "a way out")]
