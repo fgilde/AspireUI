@@ -366,6 +366,13 @@ public class ExternalAppGatewayTests
 public class ExternalAppKestrelFactory : ExternalAppFactory
 {
     public ExternalAppKestrelFactory() => UseKestrel(0);
+
+    // As an operator would who looks for a fault. SetMinimumLevel does nothing where appsettings.json has a default.
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        base.ConfigureWebHost(builder);
+        builder.UseSetting("Logging:LogLevel:Default", "Trace");
+    }
 }
 
 [Collection("ServerIntegration")]
@@ -373,6 +380,7 @@ public class ExternalAppProxyTests(ExternalAppKestrelFactory f) : IClassFixture<
 {
     private const string TokenHeader = "X-AspireUI-Token";
     private const string Route = "/api/external/apps/app-1/environments/live/proxy";
+    private const string Proxy = "Yarp.ReverseProxy.Forwarder.HttpForwarder", Server = "Microsoft.AspNetCore.Hosting.Diagnostics";
     private static readonly string Key = new('1', 64);
     private static readonly string Revision = new('a', 64);
 
@@ -472,6 +480,60 @@ public class ExternalAppProxyTests(ExternalAppKestrelFactory f) : IClassFixture<
             Assert.DoesNotContain(asked.Headers.Keys, k => k.StartsWith("X-Forwarded-") && k != "X-Forwarded-For" || k == "traceparent");
         }
         Assert.DoesNotContain(f.Log, line => line.Contains(Key) || line.Contains(secret) || line.Contains("of-the-visitor"));
+    }
+
+    [Fact]
+    public async Task The_address_of_a_proxied_request_is_in_no_log_line()
+    {
+        await using var gateway = new Gateway(async ctx =>
+        {
+            if (!ctx.WebSockets.IsWebSocketRequest) return;
+            using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
+            await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, default);
+        });
+        await using var closed = new Gateway(_ => Task.CompletedTask, answersItself: true);
+        const string address = Route + "/path-of-visitor?access_token=query-of-visitor";
+        // Everything else is written down to the last level, or the silence would prove nothing.
+        Assert.True(f.Services.GetRequiredService<ILoggerFactory>().CreateLogger("AspireUI").IsEnabled(LogLevel.Trace));
+
+        async Task Quiet(int port, Func<HttpClient, string, Task> send)
+        {
+            var (client, secret, _) = Caller(port);
+            f.Log.Clear();
+            await send(client, secret);
+            Assert.DoesNotContain(f.Log, line => line.Contains("query-of-visitor"));
+            // The scope of ASP.NET has the path, without the query. It is no line; the console writes scopes only when told to.
+            Assert.DoesNotContain(f.Log, line => line.Contains("path-of-visitor") && !line.StartsWith("RequestPath:"));
+        }
+
+        await Quiet(gateway.Port, async (client, _) => Assert.Equal(HttpStatusCode.OK, (await client.GetAsync(address)).StatusCode));
+        await Quiet(gateway.Port, async (client, secret) =>
+        {
+            using var socket = new ClientWebSocket();
+            socket.Options.SetRequestHeader(TokenHeader, secret);
+            using var time = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            await socket.ConnectAsync(new($"ws://{client.BaseAddress!.Authority}{address}"), time.Token);
+            Assert.Equal(WebSocketMessageType.Close, (await socket.ReceiveAsync(new byte[10], time.Token)).MessageType);
+        });
+        await Quiet(closed.Port, async (client, _) => await Expect(HttpStatusCode.BadGateway, "external.no_answer", await client.GetAsync(address)));
+        await Quiet(FreePort(), async (client, _) => await Expect(HttpStatusCode.BadGateway, "external.no_answer", await client.GetAsync(address)));
+        Assert.Equal(2, gateway.Asked.Count(a => a.Target == address[Route.Length..]));
+    }
+
+    // The two that write addresses, and which setting of an operator turns them on; the docs say so.
+    [Theory]
+    [InlineData("Logging:LogLevel:Default", Proxy, false)]
+    [InlineData("Logging:LogLevel:Default", Server, false)]
+    [InlineData("Logging:LogLevel:Yarp", Proxy, false)]
+    [InlineData("Logging:LogLevel:Yarp.ReverseProxy", Proxy, true)]
+    [InlineData("Logging:LogLevel:Microsoft.AspNetCore", Server, true)]
+    [InlineData("Logging:Console:LogLevel:Default", Proxy, true)]
+    [InlineData("Logging:Console:LogLevel:Default", Server, true)]
+    public void Only_a_setting_made_for_it_logs_addresses(string setting, string category, bool logged)
+    {
+        using var other = f.WithWebHostBuilder(b => b.UseSetting(setting, "Trace"));
+        var log = other.Services.GetRequiredService<ILoggerFactory>().CreateLogger(category);
+        Assert.Equal((logged, true), (log.IsEnabled(LogLevel.Information), log.IsEnabled(LogLevel.Warning)));
     }
 
     [Fact]

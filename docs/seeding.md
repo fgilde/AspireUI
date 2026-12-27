@@ -250,6 +250,11 @@ cookies among them; only `X-AspireUI-Token` is taken out. The path is not tidied
 never lead to another route of AspireUI. WebSockets work. Bodies are streamed, up to 2 GB for a request. A request or a WebSocket on
 which nothing moves for 10 minutes is ended.
 
+AspireUI does not log the addresses of these requests, because their queries can hold access tokens and sign-in codes. That
+stays so when `Logging__LogLevel__Default` is `Debug` or `Trace`. These settings do write them to the log: `Information` or lower
+for the categories `Yarp.ReverseProxy` or `Microsoft.AspNetCore`, or for one provider, as in
+`Logging__Console__LogLevel__Default`. With `IncludeScopes` the path appears, without the query.
+
 Everything the app answers carries `X-App-Answer: container`, whatever the app itself wrote there. The errors of AspireUI
 never do:
 

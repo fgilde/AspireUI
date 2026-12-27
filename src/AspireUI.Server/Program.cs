@@ -25,6 +25,8 @@ builder.Services.AddSingleton(_ => new TargetService(new TargetStore(dbPath), ne
     Environment.GetEnvironmentVariable("WORKSPACE_DIR") ?? Path.Combine(dataDir, "workspace")));
 var externalAppRuntime = Environment.GetEnvironmentVariable("ASPIREUI_EXTERNAL_APPS_RUNTIME")?.Trim() is { Length: > 0 } named ? named : null;
 builder.Services.AddHttpForwarder();
+// It logs the address of every request with its query, and there are access tokens and sign-in codes in those.
+builder.Logging.AddFilter("Yarp", LogLevel.Warning);
 builder.Services.AddSingleton(sp => new ExternalAppProbe(sp.GetRequiredService<TargetService>(), runtime: externalAppRuntime));
 builder.Services.AddSingleton(sp => new ExternalAppBuilder(sp.GetRequiredService<ExternalAppStore>(), sp.GetRequiredService<TargetService>(),
     Path.Combine(Environment.GetEnvironmentVariable("WORKSPACE_DIR") ?? Path.Combine(dataDir, "workspace"), "_external")));
