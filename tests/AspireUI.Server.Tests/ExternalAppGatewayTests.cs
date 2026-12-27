@@ -12,8 +12,10 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using YamlDotNet.Serialization;
 
 // What an app of a stranger may reach is decided by this text, so the tests know all of it. That HAProxy does what
@@ -367,11 +369,21 @@ public class ExternalAppKestrelFactory : ExternalAppFactory
 {
     public ExternalAppKestrelFactory() => UseKestrel(0);
 
-    // As an operator would who looks for a fault. SetMinimumLevel does nothing where appsettings.json has a default.
+    /// <summary>What an operator sets for the log; it can change while the server runs.</summary>
+    internal sealed class Settings : ConfigurationProvider, IConfigurationSource
+    {
+        // As an operator would who looks for a fault. SetMinimumLevel does nothing where appsettings.json has a default.
+        public static readonly (string, string)[] Start = [("Logging:LogLevel:Default", "Trace"), ("Logging:Console:LogLevel:Default", "Trace")];
+        public Settings() => Data = Start.ToDictionary(s => s.Item1, s => (string?)s.Item2);
+        public IConfigurationProvider Build(IConfigurationBuilder builder) => this;
+        public void Change(params (string Key, string Value)[] to) { Data = to.ToDictionary(s => s.Key, s => (string?)s.Value); OnReload(); }
+    }
+    internal Settings LogSettings { get; } = new();
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         base.ConfigureWebHost(builder);
-        builder.UseSetting("Logging:LogLevel:Default", "Trace");
+        builder.ConfigureAppConfiguration(c => c.Add(LogSettings));
     }
 }
 
@@ -380,7 +392,6 @@ public class ExternalAppProxyTests(ExternalAppKestrelFactory f) : IClassFixture<
 {
     private const string TokenHeader = "X-AspireUI-Token";
     private const string Route = "/api/external/apps/app-1/environments/live/proxy";
-    private const string Proxy = "Yarp.ReverseProxy.Forwarder.HttpForwarder", Server = "Microsoft.AspNetCore.Hosting.Diagnostics";
     private static readonly string Key = new('1', 64);
     private static readonly string Revision = new('a', 64);
 
@@ -520,20 +531,62 @@ public class ExternalAppProxyTests(ExternalAppKestrelFactory f) : IClassFixture<
         Assert.Equal(2, gateway.Asked.Count(a => a.Target == address[Route.Length..]));
     }
 
-    // The two that write addresses, and which setting of an operator turns them on; the docs say so.
+    // Which setting of an operator writes the addresses; the docs say so. Set while the server runs, so each row is also a
+    // reload of the configuration. The lines are those the console gets: the provider of the test has its name.
     [Theory]
-    [InlineData("Logging:LogLevel:Default", Proxy, false)]
-    [InlineData("Logging:LogLevel:Default", Server, false)]
-    [InlineData("Logging:LogLevel:Yarp", Proxy, false)]
-    [InlineData("Logging:LogLevel:Yarp.ReverseProxy", Proxy, true)]
-    [InlineData("Logging:LogLevel:Microsoft.AspNetCore", Server, true)]
-    [InlineData("Logging:Console:LogLevel:Default", Proxy, true)]
-    [InlineData("Logging:Console:LogLevel:Default", Server, true)]
-    public void Only_a_setting_made_for_it_logs_addresses(string setting, string category, bool logged)
+    [InlineData("LogLevel:Default=Trace", false, false)]
+    [InlineData("Console:LogLevel:Default=Information", false, false)]
+    [InlineData("Console:LogLevel:Default=Debug", false, false)]
+    [InlineData("Console:LogLevel:Default=Trace", false, false)]
+    [InlineData("ExternalAppFactory+Lines:LogLevel:Default=Trace", false, false)]
+    [InlineData("Console:LogLevel:*=Trace", false, false)]
+    [InlineData("Console:LogLevel:Microsoft=Trace", false, false)]
+    [InlineData("Console:LogLevel:Default=Trace LogLevel:Default=Trace Debug:LogLevel:Default=Trace", false, false)]
+    [InlineData("LogLevel:Yarp=Information", true, false)]
+    [InlineData("LogLevel:Yarp.ReverseProxy=Information", true, false)]
+    [InlineData("LogLevel:Microsoft.AspNetCore=Information", false, true)]
+    [InlineData("Console:LogLevel:Yarp=Information", true, false)]
+    [InlineData("Console:LogLevel:Yarp.ReverseProxy=Information", true, false)]
+    [InlineData("Console:LogLevel:Default=Trace Console:LogLevel:Yarp.ReverseProxy=Information", true, false)]
+    [InlineData("Console:LogLevel:Default=Trace Console:LogLevel:Microsoft.AspNetCore.Hosting=Information", false, true)]
+    public async Task Only_a_setting_that_names_the_category_logs_addresses(string settings, bool byProxy, bool byServer)
     {
-        using var other = f.WithWebHostBuilder(b => b.UseSetting(setting, "Trace"));
-        var log = other.Services.GetRequiredService<ILoggerFactory>().CreateLogger(category);
-        Assert.Equal((logged, true), (log.IsEnabled(LogLevel.Information), log.IsEnabled(LogLevel.Warning)));
+        await using var gateway = new Gateway(_ => Task.CompletedTask);
+        var (answered, failed) = (Caller(gateway.Port).Client, Caller(FreePort()).Client);
+        f.LogSettings.Change([.. settings.Split(' ').Select(s => ("Logging:" + s.Split('=')[0], s.Split('=')[1]))]);
+        try
+        {
+            foreach (var (client, status) in new[] { (answered, HttpStatusCode.OK), (failed, HttpStatusCode.BadGateway) })
+            {
+                var secret = Guid.NewGuid().ToString("n");
+                Assert.Equal(status, (await client.GetAsync(Route + "/?access_token=" + secret)).StatusCode);
+                var lines = f.Log.Where(l => l.Contains(secret)).ToList();
+                Assert.Equal((byProxy, byServer), (lines.Any(l => l.StartsWith("Proxying to")), lines.Any(l => l.StartsWith("Request starting"))));
+                if (!byProxy && !byServer) Assert.Empty(lines);
+            }
+        }
+        finally { f.LogSettings.Change(ExternalAppKestrelFactory.Settings.Start); }
+    }
+
+    // Quieter than Warning stays as it is, and so does a provider that says nothing of its own.
+    [Fact]
+    public void No_provider_becomes_louder_by_it()
+    {
+        LogLevel? Level(string? provider, string category, params LoggerFilterRule[] rules)
+        {
+            var services = new ServiceCollection();
+            services.AddLogging(b => b.QuietAddresses());
+            services.Configure<LoggerFilterOptions>(o => { foreach (var rule in rules) o.Rules.Add(rule); });
+            return services.BuildServiceProvider().GetRequiredService<IOptions<LoggerFilterOptions>>().Value.Rules
+                .LastOrDefault(r => r.ProviderName == provider && r.CategoryName == category)?.LogLevel;
+        }
+
+        Assert.Equal(LogLevel.Warning, Level(null, "Yarp"));
+        Assert.Equal(LogLevel.Error, Level(null, "Yarp", new LoggerFilterRule(null, null, LogLevel.Error, null)));
+        Assert.Equal(LogLevel.None, Level("Console", "Microsoft.AspNetCore", new LoggerFilterRule("Console", null, LogLevel.None, null)));
+        Assert.Equal(LogLevel.Error, Level("Console", "Microsoft.AspNetCore", new("Console", null, LogLevel.Trace, null), new("Console", "Microsoft", LogLevel.Error, null)));
+        Assert.Null(Level("Console", "Yarp", new LoggerFilterRule("Console", "AspireUI", LogLevel.Trace, null)));
+        Assert.Null(Level("Debug", "Yarp", new LoggerFilterRule("Console", null, LogLevel.Trace, null)));
     }
 
     [Fact]

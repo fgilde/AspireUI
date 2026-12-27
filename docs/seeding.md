@@ -251,9 +251,11 @@ never lead to another route of AspireUI. WebSockets work. Bodies are streamed, u
 which nothing moves for 10 minutes is ended.
 
 AspireUI does not log the addresses of these requests, because their queries can hold access tokens and sign-in codes. That
-stays so when `Logging__LogLevel__Default` is `Debug` or `Trace`. These settings do write them to the log: `Information` or lower
-for the categories `Yarp.ReverseProxy` or `Microsoft.AspNetCore`, or for one provider, as in
-`Logging__Console__LogLevel__Default`. With `IncludeScopes` the path appears, without the query.
+stays so when you lower the log level for everything, with `Logging__LogLevel__Default` or for one provider with
+`Logging__Console__LogLevel__Default`. Only a level of `Information` or lower for a category that begins with `Yarp` or
+`Microsoft.AspNetCore` writes them to the log. So a lower default does not show you the messages of ASP.NET itself below
+`Warning`: name its category for that, and expect the addresses. If the provider has a default of its own, name the category for
+that provider, as in `Logging__Console__LogLevel__Microsoft.AspNetCore`. With `IncludeScopes` the path appears, without the query.
 
 Everything the app answers carries `X-App-Answer: container`, whatever the app itself wrote there. The errors of AspireUI
 never do:

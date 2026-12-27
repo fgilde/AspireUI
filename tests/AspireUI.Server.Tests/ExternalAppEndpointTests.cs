@@ -38,6 +38,7 @@ public class ExternalAppFactory : NoAuthTestFactory
         });
     }
 
+    [ProviderAlias("Console")]   // gets what the console gets
     private sealed class Lines(ConcurrentQueue<string> log) : ILoggerProvider, ILogger
     {
         public ILogger CreateLogger(string categoryName) => this;
