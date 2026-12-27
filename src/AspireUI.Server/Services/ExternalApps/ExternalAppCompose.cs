@@ -52,7 +52,8 @@ public static class ExternalAppCompose
         Require(!hosts.Contains(null), "hosts");
 
         var links = string.Join(", ", hosts.Select(h => Text("gateway:" + h)));
-        var environment = string.Concat(deploy.Env.OrderBy(e => e.Key, StringComparer.Ordinal).Select(e => $"\n      {e.Key}: {Text(e.Value)}"));
+        // The names too: "null" and "true" are none to YAML when they stand there bare.
+        var environment = string.Concat(deploy.Env.OrderBy(e => e.Key, StringComparer.Ordinal).Select(e => $"\n      {Text(e.Key)}: {Text(e.Value)}"));
         var runtime = input.Runtime is { } name ? $"\n    runtime: {Text(name)}" : "";
         // The volume with "nocopy": otherwise docker fills an empty one from the image at the first start, and gives
         // it the owner of the folder there, which is mostly root. The app could not write to it.

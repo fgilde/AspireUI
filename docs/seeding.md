@@ -105,9 +105,9 @@ The application sends the token in the header `X-AspireUI-Token`:
 | `POST /api/external/apps/{externalId}/builds/{revision}` | Builds the ZIP archive in the body (`application/zip`); `202` with the build |
 | `GET /api/external/apps/{externalId}/builds/{revision}` | State, error and log of a build; `?tail=100` for the last lines of the log only |
 | `PUT /api/external/apps/{externalId}/environments/{live or preview}` | Runs a built revision there; `202` with the environment, which is `deploying` |
-| `POST â€¦/environments/{environment}/start`, `â€¦/stop` | Starts (`202`) or stops (`200`) it |
-| `GET â€¦/environments/{environment}/logs?tail=200` | The last lines the app wrote, as text; 1 to 2,000 |
-| `DELETE â€¦/environments/{environment}?data=false` | Removes it. Its `/data` stays unless `data=true`; `204` also when it is gone already |
+| `POST …/environments/{environment}/start`, `…/stop` | Starts (`202`) or stops (`200`) it |
+| `GET …/environments/{environment}/logs?tail=200` | The last lines the app wrote, as text; 1 to 2,000 |
+| `DELETE …/environments/{environment}?data=false` | Removes it. Its `/data` stays unless `data=true`; `204` also when it is gone already |
 
 `externalId` is the application's own id: up to 64 lower-case letters, digits and hyphens. `name` and
 `owner` are required, and what a `PUT` leaves out is empty afterwards. Errors are `{ "code", "message" }`:
@@ -135,21 +135,22 @@ the waiting ones, and they have to be sent again.
 
 Each build gets a BuildKit container of its own, and every app has its own cache. The builder sits in an
 isolated Docker network whose only way out is a proxy, passed to the build as `HTTP_PROXY` and `HTTPS_PROXY`.
-The proxy lets through HTTP to port 80, and with `CONNECT` whatever is spoken on port 443, to public addresses. It refuses private, loopback,
-link-local, carrier-grade NAT and multicast addresses, IPv4 and IPv6, and also a name that resolves to one. A
-tool that ignores these variables has no network. Base images come from public registries only: the build
-does not get the registry sign-ins of the server. A `# syntax=` line may name `docker/dockerfile` and no
-other image.
+The proxy lets through HTTP to port 80, and with `CONNECT` whatever is spoken on port 443, to public
+addresses. It refuses private, loopback, link-local, carrier-grade NAT and multicast addresses, IPv4 and IPv6,
+and also a name that resolves to one. A tool that ignores these variables has no network. Base images come
+from public registries only: the build does not get the registry sign-ins of the server. A `# syntax=` line
+may name `docker/dockerfile` and no other image.
 
 How far this holds: this section describes how the builder and its network are set up. That they keep a
 hostile build in has not been verified on a Docker host yet, so do not build sources of people you do not
-trust with it for now. The builder is started as a user without root rights and not as a privileged
-container, it gets neither the Docker socket nor a folder of the host, and each step is meant to run in
-namespaces of its own, which depends on what the Docker host allows. To be able to make these namespaces the
-builder does without Docker's seccomp and AppArmor profiles, as BuildKit requires, so a hole in the kernel of
-the host is what stands between a hostile `Dockerfile` and the host. For people you do not know, use a Docker host of its own as the `target` of the token. Two more limits are worth knowing: what a
-step writes to the disk of the Docker host while it runs is limited by the time only, and a Docker host with
-a public address of its own can be reached at that address like any other.
+trust with it for now. The builder is started as a user without root rights and not as a privileged container,
+it gets neither the Docker socket nor a folder of the host, and each step is meant to run in namespaces of its
+own, which depends on what the Docker host allows. To be able to make these namespaces the builder does
+without Docker's seccomp and AppArmor profiles, as BuildKit requires, so a hole in the kernel of the host is
+what stands between a hostile `Dockerfile` and the host. For people you do not know, use a Docker host of its
+own as the `target` of the token. Two more limits are worth knowing: what a step writes to the disk of the
+Docker host while it runs is limited by the time only, and a Docker host with a public address of its own can
+be reached at that address like any other.
 
 The Docker host has to allow user namespaces to users without root rights. Debian does; on Ubuntu 24.04 or
 newer set `kernel.apparmor_restrict_unprivileged_userns=0`. `GET /api/external/info` says so when it does not.
@@ -157,8 +158,8 @@ newer set `kernel.apparmor_restrict_unprivileged_userns=0`. `GET /api/external/i
 #### Running an app
 
 ```json
-{ "revision": "9f86d081â€¦", "port": 8080, "healthPath": "/health", "hosts": ["https://api.example.com"],
-  "env": { "API_KEY": "â€¦" }, "cpus": 0.25, "memoryMb": 256 }
+{ "revision": "9f86d081…", "port": 8080, "healthPath": "/health", "hosts": ["https://api.example.com"],
+  "env": { "API_KEY": "…" }, "cpus": 0.25, "memoryMb": 256 }
 ```
 
 `revision` and `port` are required, and a revision without a good build is refused. Anything else in the body is

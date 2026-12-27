@@ -117,6 +117,33 @@ public class ExternalAppComposeTests
         Assert.Equal(["content"], Keys(Map(file, "configs", "gateway")));
     }
 
+    // YAML reads these as null or as a boolean when they stand without quotes, and compose refuses such a key. The
+    // parser here reads every key as text, so it is the quotes that count.
+    [Theory]
+    [InlineData("null")]
+    [InlineData("Null")]
+    [InlineData("NULL")]
+    [InlineData("true")]
+    [InlineData("True")]
+    [InlineData("TRUE")]
+    [InlineData("false")]
+    [InlineData("False")]
+    [InlineData("FALSE")]
+    [InlineData("y")]
+    [InlineData("n")]
+    [InlineData("yes")]
+    [InlineData("no")]
+    [InlineData("on")]
+    [InlineData("off")]
+    [InlineData("API_KEY")]
+    public void A_variables_name_is_written_as_a_text(string name)
+    {
+        var text = ExternalAppCompose.Write(new("i:1", Deploy(new() { [name] = "x" }), new(), 20001));
+
+        Assert.Contains($"\n      \"{name}\": \"x\"\n", text);
+        Assert.Equal("x", Map(Parse(text), "services", "app", "environment")[name]);
+    }
+
     [Fact]
     public void Limits_are_always_there_and_never_above_those_of_the_token()
     {

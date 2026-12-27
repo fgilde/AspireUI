@@ -147,6 +147,7 @@ public class ExternalAppService
 
     private void Bring(DeployTarget target, ExternalApp app, ExternalEnvironment row, ExternalEnvironment? previous, CancellationToken stop)
     {
+        var project = Project(app, row.Name);
         var problem = Up(target, app, row, stop) ?? Wait(target, app, row, stop);
         if (stop.IsCancellationRequested) return;   // whoever ended it says what the environment is now
         if (problem is null)
@@ -156,12 +157,12 @@ public class ExternalAppService
         }
         if (previous is null)
         {
-            Compose(target, app, row, UpTime, stop, "stop");   // it would be restarted for ever
+            Compose(target, project, UpTime, stop, "stop");   // it would be restarted for ever
             if (!stop.IsCancellationRequested) _store.SetState(app.Id, row.Name, "failed", problem, row.CheckedAt);
             return;
         }
         var back = _store.SaveEnvironment(previous with { State = "deploying" });
-        if (!back.Wanted) Compose(target, app, back, UpTime, stop, "stop");
+        if (!back.Wanted) Compose(target, project, UpTime, stop, "stop");
         else if (Up(target, app, back, stop) is not null) problem += "\nThe version before could not be started again.";
         if (!stop.IsCancellationRequested) _store.SetState(app.Id, back.Name, "failed", problem, back.CheckedAt);
     }
@@ -180,17 +181,20 @@ public class ExternalAppService
         }
         // Made here and not by compose, which would start the app before the folder is its own. With compose's labels,
         // so that it takes the volume for the one it looks for. Every time: it changes nothing the second time, and a
-        // first deploy that was cut off between the two commands is not lost.
+        // first deploy may have been cut off before it. One that was cut off can also have left its container, which
+        // "--rm" takes away only after it has run, and its name would be taken.
         var label = $"{ExternalAppBuilder.Label}={app.Id}";
         var made = Run(target, UpTime, stop, "volume", "create", "--label", label, "--label", $"com.docker.compose.project={project}",
             "--label", "com.docker.compose.volume=data", project + "_data");
+        if (made.Ok) made = Run(target, UpTime, stop, "rm", "--force", project + "-owner");
         if (made.Ok)
             made = Run(target, UpTime, stop, "run", "--rm", "--name", project + "-owner", "--label", label, "--network", "none", "--read-only",
                 "--cap-drop", "ALL", "--cap-add", "CHOWN", "--security-opt", "no-new-privileges", "--volume", project + "_data:/data",
                 HostCapabilities.ProbeImage, "chown", User, "/data");
         // Always anew: compose does not see that only the content of a config changed, and the gateway would go on
         // with the hosts of before.
-        if (made.Ok) made = Compose(target, app, row, UpTime, stop, "up", "--detach", "--force-recreate", "--no-build", "--quiet-pull");
+        if (made.Ok)
+            made = Compose(target, project, UpTime, stop, "--file", ComposeFile(app, row.Name), "up", "--detach", "--force-recreate", "--no-build", "--quiet-pull");
         if (made.Ok) return null;
         _log($"external apps: {project} was not started: {Without(values.Values, made.Log)}");
         return failed;
@@ -227,7 +231,7 @@ public class ExternalAppService
         {
             var row = _store.GetEnvironment(app.Id, environment) ?? throw Missing();
             row = _store.SaveEnvironment(row with { Wanted = false });
-            var stopped = Compose(target, app, row, ExternalAppBuilder.CleanTime, default, "stop", "--timeout", "5");
+            var stopped = Compose(target, Project(app, environment), ExternalAppBuilder.CleanTime, default, "stop", "--timeout", "5");
             if (stopped.Ok) { _store.SetState(app.Id, environment, "stopped", reason, row.CheckedAt); return; }
             _log($"external apps: {Project(app, environment)} was not stopped: {stopped.Log}");
             const string problem = "The Docker host did not stop the app. Try again later.";
@@ -278,9 +282,11 @@ public class ExternalAppService
             _log($"external apps: {project} was not removed: {result.Log}");
             throw Kept();
         }
+        // Of a deploy that was cut off: compose does not know it, and it holds the volume.
+        Step(Run(target, ExternalAppBuilder.CleanTime, default, "rm", "--force", project + "-owner"));
         if (row is not null)
         {
-            Step(Compose(target, app, row, ExternalAppBuilder.CleanTime, default, "down", "--timeout", "5", "--remove-orphans"));
+            Step(Compose(target, project, ExternalAppBuilder.CleanTime, default, "down", "--timeout", "5", "--remove-orphans"));
             // Compose is content when a network is still in use, and then nobody would know of it any more.
             Step(Run(target, ExternalAppBuilder.CleanTime, default, "network", "rm", "--force", project + "_inner", project + "_outer"));
         }
@@ -291,7 +297,7 @@ public class ExternalAppService
         _store.DeleteEnvironment(app.Id, environment);
     }
 
-    /// <summary>The last lines the app wrote, of the version that is there now.</summary>
+    /// <summary>The last lines the app wrote, of the version that is there now. Empty before there is one.</summary>
     public string Logs(ExternalApp app, string environment, int tail)
     {
         var row = _store.GetEnvironment(app.Id, environment) ?? throw Missing();
@@ -302,6 +308,7 @@ public class ExternalAppService
 
     private (bool Ok, string Log) Log(DeployTarget target, ExternalApp app, ExternalEnvironment row, int tail)
     {
+        if (!File.Exists(ComposeFile(app, row.Name))) return (true, "");
         // Line by line: an app writes to both outputs, and only this way neither is left out.
         var lines = new List<string>();
         using var time = new CancellationTokenSource(ExternalAppBuilder.CleanTime);
@@ -309,7 +316,7 @@ public class ExternalAppService
         try
         {
             result = _docker(target, new Dictionary<string, string>(), line => { lock (lines) lines.Add(line); }, time.Token,
-                [.. Project(app, row), "logs", "--no-color", "--no-log-prefix", "--tail", tail.ToString(), "app"]);
+                ["compose", "--project-name", Project(app, row.Name), "logs", "--no-color", "--no-log-prefix", "--tail", tail.ToString(), "app"]);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { result = new(false, e.Message); }
         lock (lines)
@@ -364,15 +371,9 @@ public class ExternalAppService
 
     private string Folder(ExternalApp app, string environment) => Path.Combine(_root, app.Id, environment);
 
-    // The project of an environment with its file, which is made again when it is gone. The values are of no use to
-    // the commands that come this way; "up" has written the file just before.
-    private string[] Project(ExternalApp app, ExternalEnvironment row)
-    {
-        var file = Path.Combine(Folder(app, row.Name), "compose.yaml");
-        if (!File.Exists(file)) WriteFile(app, row, new Dictionary<string, string>());
-        return ["compose", "--project-name", Project(app, row.Name), "--file", file];
-    }
+    private string ComposeFile(ExternalApp app, string environment) => Path.Combine(Folder(app, environment), "compose.yaml");
 
+    // Only "up" writes the file.
     private void WriteFile(ExternalApp app, ExternalEnvironment row, IReadOnlyDictionary<string, string> values)
     {
         var limits = _store.FindToken(app.TokenId)!.Limits;
@@ -384,12 +385,14 @@ public class ExternalAppService
         File.WriteAllText(next, "");
         FileGuard.OwnerOnly(next);
         File.WriteAllText(next, text);
-        File.Move(next, Path.Combine(folder, "compose.yaml"), overwrite: true);
+        File.Move(next, ComposeFile(app, row.Name), overwrite: true);
     }
 
-    private DeployResult Compose(DeployTarget target, ExternalApp app, ExternalEnvironment row, TimeSpan limit, CancellationToken stop, params string[] argv)
+    // Everything but "up" goes by the name of the project alone. Compose finds the containers and networks by their
+    // labels then, and no file, gone or unreadable, stands in the way of a stop or a removal.
+    private DeployResult Compose(DeployTarget target, string project, TimeSpan limit, CancellationToken stop, params string[] argv)
     {
-        try { return Run(target, limit, stop, [.. Project(app, row), .. argv]); }
+        try { return Run(target, limit, stop, ["compose", "--project-name", project, .. argv]); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return new(false, e.Message); }
     }
 

@@ -52,14 +52,47 @@ public class ExternalAppServiceTests
             Runs.Enqueue(argv);
             Before(argv, stop);
             if (stop.IsCancellationRequested) return new(false, "stopped");
-            var said = string.Join(' ', argv[0] == "compose" ? ["compose", .. argv[5..]] : argv);
+            var said = string.Join(' ', argv[0] == "compose" ? ["compose", .. Command(argv)] : argv);
+            // As compose does: a file it is given is read, whatever the command.
+            if (argv is ["compose", _, _, "--file", var file, ..] && !Reads(file)) return new(false, "the file cannot be read");
             if (Answers.FirstOrDefault(a => said.StartsWith(a.Key)) is { Key: not null } answer) return answer.Value;
             if (said.StartsWith("compose up")) Up.Enqueue(File.ReadAllText(argv[4]));
             if (said.StartsWith("compose logs")) foreach (var l in AppLog) line!(l);
             return new(true, "");
         }
 
-        public IEnumerable<string> Lines => Runs.Select(r => string.Join(' ', r[0] == "compose" ? ["compose", r[2], .. r[5..]] : r));
+        // "up" is given the file, everything else the name of the project only.
+        private static string[] Command(string[] argv) => argv[3] == "--file" ? argv[5..] : argv[3..];
+
+        private static bool Reads(string file)
+        {
+            try { return new YamlDotNet.Serialization.DeserializerBuilder().Build().Deserialize<object>(File.ReadAllText(file)) is Dictionary<object, object>; }
+            catch (YamlDotNet.Core.YamlException) { return false; }
+        }
+
+        public IEnumerable<string> Lines => Runs.Select(r => string.Join(' ', r[0] == "compose" ? ["compose", r[2], .. Command(r)] : r));
+
+        /// <summary>
+        /// The next "chown" of the project hangs until its deploy is ended and leaves its container behind, which
+        /// keeps the name and the volume until somebody removes it.
+        /// </summary>
+        public ManualResetEventSlim CutOffAtTheOwner(string project)
+        {
+            var (reached, first) = (new ManualResetEventSlim(), true);
+            var (run, volume) = ($"run --rm --name {project}-owner", $"volume rm --force {project}_data");
+            Before = (argv, stop) =>
+            {
+                var said = string.Join(' ', argv);
+                if (said == $"rm --force {project}-owner") { Answers.TryRemove(run, out _); Answers.TryRemove(volume, out _); }
+                if (!first || !said.StartsWith(run)) return;
+                first = false;
+                Answers[run] = new(false, "the container name is already in use");
+                Answers[volume] = new(false, "volume is in use");
+                reached.Set();
+                stop.WaitHandle.WaitOne(TimeSpan.FromSeconds(20));
+            };
+            return reached;
+        }
 
         public ExternalApp App(string externalId = "app-1", string revisions = "ab")
         {
@@ -113,6 +146,7 @@ public class ExternalAppServiceTests
         Assert.Equal(
         [
             $"volume create --label aspireui.external={app.Id} --label com.docker.compose.project={p} --label com.docker.compose.volume=data {p}_data",
+            $"rm --force {p}-owner",
             $"run --rm --name {p}-owner --label aspireui.external={app.Id} --network none --read-only --cap-drop ALL --cap-add CHOWN --security-opt no-new-privileges "
                 + $"--volume {p}_data:/data {HostCapabilities.ProbeImage} chown 10001:10001 /data",
             $"compose {p} up --detach --force-recreate --no-build --quiet-pull",
@@ -190,7 +224,7 @@ public class ExternalAppServiceTests
         Assert.EndsWith(string.Join('\n', Enumerable.Range(11, 20).Select(i => $"line {i}")), row.Reason);
         Assert.DoesNotContain("line 10\n", row.Reason);
         Assert.Equal("of-a", bench.Store.Reveal(row.Spec.Env["V"]));
-        Assert.Equal(["of-a", "of-b", "of-a"], bench.Up.Select(f => Regex.Match(f, "V: \"(.*)\"").Groups[1].Value));
+        Assert.Equal(["of-a", "of-b", "of-a"], bench.Up.Select(f => Regex.Match(f, "\"V\": \"(.*)\"").Groups[1].Value));
         Assert.Contains(Revision('a'), bench.Up.Last());
 
         // Again, because the one it went back to is still a good one.
@@ -236,7 +270,7 @@ public class ExternalAppServiceTests
         // Started, it has what was deployed in the meantime.
         restarted.Start(app, "live");
         Assert.Equal(("running", true), (await bench.Settled(app)) is var started ? (started.State, started.Wanted) : default);
-        Assert.Contains("V: \"new\"", bench.Up.Last());
+        Assert.Contains("\"V\": \"new\"", bench.Up.Last());
 
         // Another revision starts a stopped one.
         await Bench.Once(() => { restarted.Stop(app, "live"); return Task.FromResult(0); });
@@ -290,6 +324,65 @@ public class ExternalAppServiceTests
     }
 
     [Fact]
+    public async Task A_deploy_after_one_that_was_cut_off_finds_the_way_free()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        using var reached = bench.CutOffAtTheOwner($"axtest-{app.Id[..12]}-live");
+        await bench.Service.DeployAsync(bench.Token, app, "live", ExternalAppComposeTests.Deploy(), default);
+        Assert.True(reached.Wait(TimeSpan.FromSeconds(20)));
+        await Task.Run(() => bench.Service.Stop(app, "live"));
+
+        Assert.Equal("running", (await bench.Deployed(app, 'b')).State);
+    }
+
+    [Fact]
+    public async Task A_removal_that_cuts_off_a_deploy_removes_the_data_too()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        using var reached = bench.CutOffAtTheOwner($"axtest-{app.Id[..12]}-live");
+        await bench.Service.DeployAsync(bench.Token, app, "live", ExternalAppComposeTests.Deploy(), default);
+        Assert.True(reached.Wait(TimeSpan.FromSeconds(20)));
+
+        await Task.Run(() => bench.Service.Remove(app, null, data: true));
+
+        Assert.Null(bench.Store.Find(bench.Token.Id, "app-1"));
+        Assert.Empty(bench.Store.ListEnvironments(app.Id));
+    }
+
+    [Fact]
+    public async Task An_app_whose_file_cannot_be_read_is_still_stopped_and_removed()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        await bench.Deployed(app, 'a');
+        File.WriteAllText(Path.Combine(bench.Root, "run", app.Id, "live", "compose.yaml"), "services: [}\n\tnull: \"");
+
+        await Bench.Once(() => { bench.Service.Stop(app, "live"); return Task.FromResult(0); });
+        Assert.Equal("stopped", bench.Store.GetEnvironment(app.Id, "live")!.State);
+        Assert.EndsWith("-live stop --timeout 5", bench.Lines.Last());
+
+        await Task.Run(() => bench.Service.Remove(app, "live", data: false));
+        Assert.Contains($"compose axtest-{app.Id[..12]}-live down --timeout 5 --remove-orphans", bench.Lines);
+        Assert.Empty(bench.Store.ListEnvironments(app.Id));
+    }
+
+    [Fact]
+    public void Reading_the_log_before_there_is_a_file_writes_none()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        // As a first deploy leaves it between its record and its file.
+        bench.Store.SaveEnvironment(new(app.Id, "live", Revision('a'), "deploying", null, 20001, bench.Store.Keep("k", "t"), ExternalAppComposeTests.Deploy(), true, null));
+
+        Assert.Equal("", bench.Service.Logs(app, "live", 100));
+
+        Assert.Empty(bench.Runs);
+        Assert.False(Directory.Exists(Path.Combine(bench.Root, "run")));
+    }
+
+    [Fact]
     public async Task Every_environment_has_a_port_of_its_own_and_keeps_it()
     {
         using var bench = new Bench();
@@ -315,7 +408,7 @@ public class ExternalAppServiceTests
 
         await Task.Run(() => bench.Service.Remove(app, "live", data: false));
 
-        Assert.Equal([$"compose {p} down --timeout 5 --remove-orphans", $"network rm --force {p}_inner {p}_outer"], bench.Lines.Skip(before));
+        Assert.Equal([$"rm --force {p}-owner", $"compose {p} down --timeout 5 --remove-orphans", $"network rm --force {p}_inner {p}_outer"], bench.Lines.Skip(before));
         Assert.Equal("preview", Assert.Single(bench.Store.ListEnvironments(app.Id)).Name);
         Assert.False(Directory.Exists(Path.Combine(bench.Root, "run", app.Id, "live")));
 
@@ -324,7 +417,7 @@ public class ExternalAppServiceTests
         bench.Service.Remove(app, "live", data: false);
         Assert.Equal(before, bench.Runs.Count);
         bench.Service.Remove(app, "live", data: true);
-        Assert.Equal([$"volume rm --force {p}_data"], bench.Lines.Skip(before));
+        Assert.Equal([$"rm --force {p}-owner", $"volume rm --force {p}_data"], bench.Lines.Skip(before));
     }
 
     [Theory]
@@ -564,6 +657,19 @@ public class ExternalAppEnvironmentEndpointTests(ExternalAppFactory f) : IClassF
         await Expect(HttpStatusCode.NotFound, "external.not_found", await client.GetAsync(Route + "live/logs"));
         await Expect(HttpStatusCode.NotFound, "external.not_found", await client.PostAsync(Route + "live/start", null));
         await Expect(HttpStatusCode.NotFound, "external.not_found", await client.PostAsync(Route + "live/stop", null));
+    }
+
+    [Fact]
+    public async Task The_log_of_an_environment_without_a_file_is_empty()
+    {
+        var (app, client) = await Caller();
+        var store = f.Services.GetRequiredService<ExternalAppStore>();
+        store.SaveEnvironment(new(app.Id, "live", Revision, "deploying", null, 20001, store.Keep("k", "t"), ExternalAppComposeTests.Deploy(), true, null));
+        f.Builds.Compose = (_, line) => { line?.Invoke("of docker"); return new(true, ""); };
+
+        var answer = await client.GetAsync(Route + "live/logs");
+
+        Assert.Equal((HttpStatusCode.OK, ""), (answer.StatusCode, await answer.Content.ReadAsStringAsync()));
     }
 
     private static async Task<JsonElement> Again(Func<Task<HttpResponseMessage>> ask)
