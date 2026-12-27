@@ -13,7 +13,7 @@ public class ExternalAppStoreTests
         var root = Path.Combine(Path.GetTempPath(), "aspireui-ext-" + Guid.NewGuid().ToString("n"));
         Directory.CreateDirectory(root);
         var db = Path.Combine(root, "t.db");
-        return (new ExternalAppStore(db), db);
+        return (new ExternalAppStore(db, new SecretStore(db)), db);
     }
 
     // The database and whatever sqlite keeps next to it, as text.
@@ -24,14 +24,16 @@ public class ExternalAppStoreTests
         return reader.ReadToEnd();
     }));
 
-    private static int Secrets(string db)
+    private static object? Sql(string db, string sql)
     {
         using var conn = new SqliteConnection($"Data Source={db}");
         conn.Open();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT count(*) FROM secrets";
-        return Convert.ToInt32(cmd.ExecuteScalar());
+        cmd.CommandText = sql;
+        return cmd.ExecuteScalar();
     }
+
+    private static int Secrets(string db) => Convert.ToInt32(Sql(db, "SELECT count(*) FROM secrets"));
 
     private static ExternalToken Token(ExternalAppStore store, string name = "orders") =>
         store.CreateToken(name, new ExternalAppLimits(), [], null).Token;
@@ -67,16 +69,78 @@ public class ExternalAppStoreTests
         Assert.Null(store.Resolve(""));
     }
 
-    // A seeded value is somebody else's and may be short; the prefix in lists must not give it away.
+    // A seeded value is somebody else's; the prefix in lists must not give it away.
     [Fact]
     public void A_seeded_token_is_not_shown_by_its_prefix()
     {
         var (store, _) = Fresh();
-        var (token, secret) = store.CreateToken("seeded", new ExternalAppLimits(), [], null, "short-secret");
+        var value = "0123456789abcdefghijklmnopqrstuv";
+        var (token, secret) = store.CreateToken("seeded", new ExternalAppLimits(), [], null, value);
 
-        Assert.Equal("short-secret", secret);
-        Assert.Equal("shor", token.Prefix);
-        Assert.Equal(token.Id, store.Resolve("short-secret")?.Id);
+        Assert.Equal(value, secret);
+        Assert.Equal("0123456789", token.Prefix);
+        Assert.Equal(token.Id, store.Resolve(value)?.Id);
+    }
+
+    [Fact]
+    public void A_token_that_could_be_guessed_is_refused()
+    {
+        var (store, _) = Fresh();
+        var value = new string('s', 31);
+
+        var refused = Assert.Throws<ArgumentException>(() => store.CreateToken("seeded", new ExternalAppLimits(), [], null, $" {value} "));
+
+        Assert.DoesNotContain(value, refused.Message);
+        Assert.Empty(store.ListTokens());
+    }
+
+    [Fact]
+    public void A_gateway_key_that_is_no_reference_of_ours_is_refused()
+    {
+        var (store, db) = Fresh();
+        var app = App(Token(store).Id);
+        store.SaveApp(app);
+        var environment = Environment(store, app.Id);
+
+        foreach (var key in new[] { "plain-gateway-key", "", "env:PATH", "sec:unknown", new SecretStore(db).Put("of somebody else")! })
+            Assert.Throws<ArgumentException>(() => store.SaveEnvironment(environment with { GatewayKeyRef = key }));
+
+        Assert.Empty(store.ListEnvironments(app.Id));
+        Assert.DoesNotContain("plain-gateway-key", Raw(db));
+    }
+
+    [Fact]
+    public void An_environment_needs_its_app()
+    {
+        var (store, db) = Fresh();
+        var environment = Environment(store, ExternalAppStore.NewAppId(), ("API_KEY", "value"));
+
+        Assert.Throws<InvalidOperationException>(() => store.SaveEnvironment(environment));
+
+        Assert.Empty(store.ListEnvironments(environment.AppId));
+        Assert.Equal(1, Secrets(db));   // the gateway key the test made; none of the environment
+    }
+
+    [Fact]
+    public void An_app_is_deleted_whole_or_not_at_all()
+    {
+        var (store, db) = Fresh();
+        var app = App(Token(store).Id);
+        store.SaveApp(app);
+        store.SaveBuild(new(app.Id, Revision, "succeeded", "log", "image", null, "now", "later"));
+        var saved = store.SaveEnvironment(Environment(store, app.Id, ("API_KEY", "value")));
+        Sql(db, "CREATE TRIGGER no_delete BEFORE DELETE ON external_apps BEGIN SELECT RAISE(ABORT, 'no'); END");
+
+        Assert.Throws<SqliteException>(() => store.DeleteApp(app.Id));
+        Assert.Equal("value", store.Reveal(store.GetEnvironment(app.Id, "live")!.Spec.Env["API_KEY"]));
+        Assert.Equal("gateway-key", store.Reveal(saved.GatewayKeyRef));
+        Assert.Single(store.ListBuilds(app.Id));
+
+        Sql(db, "DROP TRIGGER no_delete");
+        store.DeleteApp(app.Id);
+        Assert.Equal(0, Secrets(db));
+        Assert.Empty(store.ListEnvironments(app.Id));
+        Assert.Empty(store.ListBuilds(app.Id));
     }
 
     [Fact]
@@ -219,6 +283,7 @@ public class ExternalAppStoreTests
         File.WriteAllText(file, "of the server");
         var foreign = new SecretStore(db).Put("of somebody else")!;
         var app = App(Token(store).Id);
+        store.SaveApp(app);
         store.SaveEnvironment(Environment(store, app.Id, ("A", "file:" + file), ("B", "env:PATH"), ("C", foreign)));
 
         var env = store.GetEnvironment(app.Id, "live")!.Spec.Env;

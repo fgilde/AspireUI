@@ -12,15 +12,21 @@ public record ExternalProbeResult(bool Ok, string? Reason);
 /// an engine that does not know an option of a network ignores it, and the app would run with a way to
 /// the host. Whatever cannot be shown to work is a no.
 /// </summary>
-public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> docker)
+public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> docker, string namePrefix = ExternalAppProbe.NamePrefix)
 {
+    public const string NamePrefix = "aspireui-probe-";
+
+    /// <summary>On everything the probe creates, so that a sweep finds what a killed server left behind.</summary>
+    public const string Label = "aspireui.external.probe=1";
+
     private static readonly Version OldestCompose = new(2, 23, 1);   // the first with inline configs
     private const string IsolatedNetwork = "com.docker.network.bridge.gateway_mode_ipv4=isolated";
     private const string Alias = "app.probe.example";
 
     private readonly ConcurrentDictionary<(string Id, string? Changed), Lazy<ExternalProbeResult>> _results = new();
 
-    public ExternalAppProbe(TargetService targets) : this((target, timeoutMs, argv) => targets.Runner(target).RunArgv(timeoutMs, argv)) { }
+    public ExternalAppProbe(TargetService targets, string namePrefix = NamePrefix)
+        : this((target, timeoutMs, argv) => targets.Runner(target).RunArgv(timeoutMs, argv), namePrefix) { }
 
     /// <summary>Asked once per target and start, however many ask at the same time; again with <paramref name="refresh"/>.</summary>
     public ExternalProbeResult Check(DeployTarget target, bool refresh = false)
@@ -38,7 +44,7 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
         catch (Exception e) { return No("The Docker host could not be checked: " + Line(e.Message)); }
     }
 
-    private static ExternalProbeResult Probe(Func<string[], DeployResult> run)
+    private ExternalProbeResult Probe(Func<string[], DeployResult> run)
     {
         var engine = run(["version", "--format", "{{.Server.Version}}"]);
         if (!engine.Ok) return No("Docker does not answer. Start Docker Engine on this host: " + Line(engine.Log));
@@ -52,12 +58,13 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
         if (!run(["buildx", "version"]).Ok)
             return No("Docker Buildx is missing. Install the buildx plugin.");
 
-        var name = "axtest-probe-" + Guid.NewGuid().ToString("n")[..12];
+        var name = namePrefix + Guid.NewGuid().ToString("n")[..12];
         try { return Sandbox(run, name, engine.Log.Trim()); }
         finally
         {
             run(["rm", "--force", name + "-alone", name + "-target", name + "-app", name + "-other"]);
-            run(["network", "rm", name]);
+            var removed = run(["network", "rm", name]);
+            if (!removed.Ok) Console.Error.WriteLine($"external apps: the network {name} of the probe is left behind: {Line(removed.Log)}");
         }
     }
 
@@ -65,14 +72,14 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
     {
         var update = $"External apps need Docker Engine 28 or newer; this host runs {engine}.";
 
-        var created = run(["network", "create", "--internal", "--ipv6=false", "--opt", IsolatedNetwork, network]);
+        var created = run(["network", "create", "--internal", "--ipv6=false", "--opt", IsolatedNetwork, "--label", Label, network]);
         if (!created.Ok) return No($"This Docker host cannot create isolated networks. {update} It said: {Line(created.Log)}");
         var subnet = run(["network", "inspect", "--format", "{{(index .IPAM.Config 0).Subnet}}", network]);
         if (!subnet.Ok || !IPNetwork.TryParse(subnet.Log.Trim(), out var addresses))
             return No("The addresses of an isolated network could not be read: " + Line(subnet.Log));
 
         DeployResult Run(string container, params string[] rest) =>
-            run(["run", "--rm", "--name", $"{network}-{container}", "--network", network, .. rest]);
+            run(["run", "--rm", "--name", $"{network}-{container}", "--label", Label, "--network", network, .. rest]);
 
         // Alone, and before any other container: an isolated network has no address of the host, so docker
         // gives the first one, where the host would be, to a container. arping, because a firewall on the
@@ -147,9 +154,12 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
 
     private static ExternalProbeResult No(string reason) => new(false, reason);
 
+    // The line that says what went wrong: docker first tells that it pulls an image, and may end with a hint.
     private static string Line(string log)
     {
-        var line = log.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0) ?? "no output";
+        var lines = log.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
+        var line = lines.FirstOrDefault(l => l.Contains("Error response") || l.StartsWith("docker:"))
+            ?? lines.LastOrDefault() ?? "no output";
         return line.Length > 300 ? line[..300] : line;
     }
 }

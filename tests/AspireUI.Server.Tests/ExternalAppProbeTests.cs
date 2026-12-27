@@ -11,6 +11,7 @@ public class ExternalAppProbeTests
     /// <summary>A host that passes; a test changes the one answer it is about.</summary>
     private sealed class FakeHost
     {
+        public string Prefix { get; init; } = "axtest-probe-";
         public List<string> Runs { get; } = [];
         public Dictionary<string, DeployResult> Answers { get; } = new()
         {
@@ -35,7 +36,7 @@ public class ExternalAppProbeTests
                 _ => argv[0],
             };
             return Answers.GetValueOrDefault(key) ?? new(true, "");
-        });
+        }, Prefix);
     }
 
     private static ExternalProbeResult With(string question, bool ok, string log, out FakeHost host)
@@ -66,6 +67,32 @@ public class ExternalAppProbeTests
         Assert.Contains("need Docker Engine 28 or newer; this host runs 28.5.1", result.Reason);
         Assert.Contains("invalid gateway mode", result.Reason);
         Assert.DoesNotContain(host.Runs, r => r.StartsWith("run "));
+    }
+
+    // Docker says first that it pulls the image, and the error comes later.
+    [Theory]
+    [InlineData("Unable to find image 'alpine:3.20' locally\ndocker: Error response from daemon: no route to registry", "no route to registry")]
+    [InlineData("Unable to find image 'alpine:3.20' locally\ndocker: Error response from daemon: denied\n\nRun 'docker run --help' for more information", "denied")]
+    [InlineData("Unable to find image 'alpine:3.20' locally\nsomething else broke\n", "something else broke")]
+    public void The_reason_names_the_cause_and_not_the_first_line(string log, string cause)
+    {
+        var result = With("alone", false, log, out _);
+
+        Assert.EndsWith(cause, result.Reason);
+        Assert.DoesNotContain("Unable to find image", result.Reason);
+    }
+
+    [Fact]
+    public void What_the_probe_creates_has_a_neutral_name_and_a_label()
+    {
+        var host = new FakeHost { Prefix = ExternalAppProbe.NamePrefix };
+        host.Probe.Check(Local);
+
+        var created = host.Runs.Where(r => r.StartsWith("network create") || r.StartsWith("run ")).ToList();
+        Assert.Equal(5, created.Count);
+        Assert.All(created, r => Assert.Contains("--label aspireui.external.probe=1", r));
+        Assert.All(created, r => Assert.Contains("aspireui-probe-", r));
+        Assert.DoesNotContain(host.Runs, r => r.Contains("axtest"));
     }
 
     [Theory]
@@ -168,6 +195,6 @@ public class ExternalAppProbeTests
         var db = Path.Combine(root, "t.db");
         var targets = new TargetService(new TargetStore(db), new SecretStore(db), root);
 
-        Assert.Equal(new ExternalProbeResult(true, null), new ExternalAppProbe(targets).Check(targets.Resolve(null)));
+        Assert.Equal(new ExternalProbeResult(true, null), new ExternalAppProbe(targets, "axtest-probe-").Check(targets.Resolve(null)));
     }
 }

@@ -8,8 +8,8 @@ using Microsoft.Data.Sqlite;
 namespace AspireUI.Server.Services.ExternalApps;
 
 /// <summary>
-/// Tokens of other applications and the apps, builds and environments they own. Pass the process'
-/// <see cref="SecretStore"/> where there is one: it knows where an older version left its key.
+/// Tokens of other applications and the apps, builds and environments they own. One instance per process,
+/// because its lock holds per instance; the <see cref="SecretStore"/> is the one of the same database.
 /// </summary>
 public class ExternalAppStore
 {
@@ -17,17 +17,13 @@ public class ExternalAppStore
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly string _connString;
-    private readonly SqliteConnection? _keepAlive;
     private readonly SecretStore _secrets;
-    private readonly Lock _environments = new();
+    private readonly Lock _writes = new();
 
-    public ExternalAppStore(string dbPath = "aspireui.db", SecretStore? secrets = null)
+    public ExternalAppStore(string dbPath, SecretStore secrets)
     {
-        _connString = dbPath == ":memory:"
-            ? $"Data Source=ExternalAppStore-{Guid.NewGuid():n};Mode=Memory;Cache=Shared"
-            : $"Data Source={dbPath}";
-        if (dbPath == ":memory:") { _keepAlive = new SqliteConnection(_connString); _keepAlive.Open(); }
-        _secrets = secrets ?? new SecretStore(dbPath);
+        _connString = $"Data Source={dbPath}";
+        _secrets = secrets;
         Execute("""
             CREATE TABLE IF NOT EXISTS external_tokens (id TEXT PRIMARY KEY, name TEXT NOT NULL, prefix TEXT NOT NULL,
                 hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, last_used TEXT, limits TEXT NOT NULL,
@@ -67,6 +63,9 @@ public class ExternalAppStore
 
     // ---- tokens
 
+    // The token is all that stands between a caller and the apps, so a given one has to be hard to guess too.
+    private const int ShortestSecret = 32;
+
     /// <summary><paramref name="value"/> is for seeding only; otherwise the secret is made here and shown once.</summary>
     public (ExternalToken Token, string Secret) CreateToken(string name, ExternalAppLimits limits,
         IReadOnlyList<string> privateOrigins, string? targetId, string? value = null)
@@ -76,7 +75,8 @@ public class ExternalAppStore
         var secret = string.IsNullOrWhiteSpace(value)
             ? TokenPrefix + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32))
             : value.Trim();
-        // A seeded value may be short and carry no prefix of ours: never show more than a third of it.
+        Require(secret.Length >= ShortestSecret, $"token (at least {ShortestSecret} characters)");
+        // A seeded value may carry no prefix of ours: never show more than a third of it.
         var shown = secret[..Math.Min(TokenPrefix.Length + 8, secret.Length / 3)];
         var token = new ExternalToken("ext" + Guid.NewGuid().ToString("n")[..10], name.Trim(), shown, Now(), null,
             limits, privateOrigins, targetId);
@@ -148,10 +148,26 @@ public class ExternalAppStore
         if (saved == 0) throw new InvalidOperationException("The app belongs to another token or has another external id.");
     }
 
+    /// <summary>Removes an app with its builds, its environments and their secrets: all of it or nothing.</summary>
     public void DeleteApp(string id)
     {
-        foreach (var environment in ListEnvironments(id)) DeleteEnvironment(id, environment.Name);
-        Execute("DELETE FROM external_builds WHERE app_id=$i; DELETE FROM external_apps WHERE id=$i", ("$i", id));
+        lock (_writes)
+        {
+            var references = ListEnvironments(id).SelectMany(References).ToList();
+            With("""
+                DELETE FROM secrets WHERE 'sec:' || id IN (SELECT value FROM json_each($r));
+                DELETE FROM external_environments WHERE app_id=$i;
+                DELETE FROM external_builds WHERE app_id=$i;
+                DELETE FROM external_apps WHERE id=$i;
+                """, [("$i", id), ("$r", ToJson(references))], cmd =>
+            {
+                using var all = cmd.Connection!.BeginTransaction();
+                cmd.Transaction = all;
+                var rows = cmd.ExecuteNonQuery();
+                all.Commit();
+                return rows;
+            });
+        }
     }
 
     // ---- builds
@@ -195,8 +211,12 @@ public class ExternalAppStore
         Require(IsAppId(environment.AppId), "app id");
         Require(IsEnvironment(environment.Name), "environment");
         Require(IsRevision(environment.Revision) && IsRevision(environment.Spec.Revision), "revision");
-        lock (_environments)
+        // A plain key passed by mistake would stand in the row as it is.
+        Require(Reveal(environment.GatewayKeyRef) is not null, "reference of the gateway key");
+        lock (_writes)
         {
+            if (Query("SELECT 1 FROM external_apps WHERE id=$i", r => r.GetInt32(0), ("$i", environment.AppId)).Count == 0)
+                throw new InvalidOperationException("The app of the environment does not exist.");
             var before = GetEnvironment(environment.AppId, environment.Name);
             var known = before?.Spec.Env ?? new Dictionary<string, string>();
             var env = environment.Spec.Env.ToDictionary(e => e.Key,
@@ -217,7 +237,7 @@ public class ExternalAppStore
 
     public void DeleteEnvironment(string appId, string name)
     {
-        lock (_environments)
+        lock (_writes)
         {
             var before = GetEnvironment(appId, name);
             Execute("DELETE FROM external_environments WHERE app_id=$a AND name=$n", ("$a", appId), ("$n", name));
@@ -274,9 +294,9 @@ public class ExternalAppStore
 
     private T With<T>(string sql, (string Name, object? Value)[] parameters, Func<SqliteCommand, T> run)
     {
-        using var own = _keepAlive is null ? new SqliteConnection(_connString) : null;
-        own?.Open();
-        using var cmd = (own ?? _keepAlive!).CreateCommand();
+        using var conn = new SqliteConnection(_connString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
         cmd.CommandText = sql;
         foreach (var (name, value) in parameters) cmd.Parameters.AddWithValue(name, value ?? DBNull.Value);
         return run(cmd);
