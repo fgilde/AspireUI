@@ -32,6 +32,9 @@ public class ExternalAppFactory : NoAuthTestFactory
             s.AddSingleton(_ => Docker.Probe);
             s.AddSingleton(sp => new ExternalAppBuilder(sp.GetRequiredService<ExternalAppStore>(), sp.GetRequiredService<TargetService>().Find,
                 Builds.Run, Path.Combine(WorkspaceDir, "_external"), "axtest-"));
+            s.AddSingleton(sp => new ExternalAppService(sp.GetRequiredService<ExternalAppStore>(), sp.GetRequiredService<ExternalAppBuilder>(),
+                sp.GetRequiredService<TargetService>().Find, Builds.Run, Path.Combine(WorkspaceDir, "_external-run"), _ => [],
+                answers: (_, _, _) => Task.FromResult(true), namePrefix: "axtest-"));
         });
     }
 

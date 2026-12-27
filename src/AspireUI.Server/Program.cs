@@ -23,9 +23,19 @@ builder.Services.AddSingleton(_ => new CatalogService());
 builder.Services.AddSingleton(_ => new ExternalAppStore(dbPath, new SecretStore(dbPath, dataDir)));
 builder.Services.AddSingleton(_ => new TargetService(new TargetStore(dbPath), new SecretStore(dbPath, dataDir),
     Environment.GetEnvironmentVariable("WORKSPACE_DIR") ?? Path.Combine(dataDir, "workspace")));
-builder.Services.AddSingleton(sp => new ExternalAppProbe(sp.GetRequiredService<TargetService>()));
+var externalAppRuntime = Environment.GetEnvironmentVariable("ASPIREUI_EXTERNAL_APPS_RUNTIME")?.Trim() is { Length: > 0 } named ? named : null;
+builder.Services.AddSingleton(sp => new ExternalAppProbe(sp.GetRequiredService<TargetService>(), runtime: externalAppRuntime));
 builder.Services.AddSingleton(sp => new ExternalAppBuilder(sp.GetRequiredService<ExternalAppStore>(), sp.GetRequiredService<TargetService>(),
     Path.Combine(Environment.GetEnvironmentVariable("WORKSPACE_DIR") ?? Path.Combine(dataDir, "workspace"), "_external")));
+builder.Services.AddSingleton(sp =>
+{
+    var (targets, stacks) = (sp.GetRequiredService<TargetService>(), sp.GetRequiredService<DeploymentStore>());
+    return new ExternalAppService(sp.GetRequiredService<ExternalAppStore>(), sp.GetRequiredService<ExternalAppBuilder>(), targets.Find, targets.Docker,
+        Path.Combine(Environment.GetEnvironmentVariable("WORKSPACE_DIR") ?? Path.Combine(dataDir, "workspace"), "_external-run"),
+        // What docker publishes there, and the ports of stacks that are stopped.
+        target => targets.UsedPortsOn(target).Concat(stacks.List().Where(d => d.Target == target.Id).SelectMany(d => d.Ports ?? []).Select(p => p.Host)),
+        externalAppRuntime);
+});
 // The agent tools check the caller's permissions, which means they need the request.
 builder.Services.AddHttpContextAccessor();
 // The agent tools are a service in their own right: the MCP transport resolves them, and so does the
@@ -69,6 +79,7 @@ var app = builder.Build();
 
 Seeder.Run();
 app.Services.GetRequiredService<ExternalAppBuilder>().Recover();
+app.Services.GetRequiredService<ExternalAppService>().Recover();
 
 app.MapOpenApi();
 app.MapScalarApiReference(o => o.WithTitle("AspireUI API").WithTheme(ScalarTheme.Purple));

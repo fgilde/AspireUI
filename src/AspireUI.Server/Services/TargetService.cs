@@ -43,6 +43,13 @@ public class TargetService(TargetStore targets, SecretStore secrets, string work
 
     public DeployService Runner(string? id) => Runner(Resolve(id));
 
+    /// <summary>Runs docker for a target with more in its environment: what <see cref="ExternalApps.ExternalDocker"/> asks for.</summary>
+    public DeployResult Docker(DeployTarget t, IReadOnlyDictionary<string, string> env, Action<string>? line, CancellationToken stop, string[] argv)
+    {
+        var runner = Runner(t);
+        return runner.WithEnvironment(new Dictionary<string, string>([.. runner.Environment, .. env])).RunArgv(line, stop, argv);
+    }
+
     public void Invalidate(string id) => _runners.TryRemove(id, out _);
 
     public IReadOnlyDictionary<string, string> EnvironmentFor(DeployTarget t)

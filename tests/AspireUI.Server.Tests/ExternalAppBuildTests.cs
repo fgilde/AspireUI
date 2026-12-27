@@ -39,6 +39,9 @@ public class ExternalAppBuildTests
         /// <summary>The build itself: gets the lines it writes and the token that kills it.</summary>
         public Func<string[], Action<string>, CancellationToken, DeployResult> Build { get; set; } = (_, _, _) => new(true, "");
 
+        /// <summary>What compose does; "logs" gets the lines it writes.</summary>
+        public Func<string[], Action<string>?, DeployResult> Compose { get; set; } = (_, _) => new(true, "");
+
         public bool Unreachable { get; set; }
 
         public IEnumerable<string> Lines => Runs.Select(r => string.Join(' ', r.Argv));
@@ -53,6 +56,7 @@ public class ExternalAppBuildTests
             Before(argv);
             if (Unreachable) return new(false, "Cannot connect to the Docker daemon at tcp://10.1.2.3:2376");
             if (argv is ["buildx", "build", ..]) return Build(argv, line!, stop);
+            if (argv[0] == "compose") return Compose(argv, line);
             return Answers.GetValueOrDefault($"{argv[0]} {argv[1]}") ?? new(true, "");
         }
     }
@@ -105,7 +109,8 @@ public class ExternalAppBuildTests
 
         public void Dispose()
         {
-            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            // Its own pool only: the others belong to tests that run at the same time.
+            using (var own = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Path.Combine(Root, "t.db")}")) Microsoft.Data.Sqlite.SqliteConnection.ClearPool(own);
             try { Directory.Delete(Root, true); } catch (IOException) { }
         }
     }

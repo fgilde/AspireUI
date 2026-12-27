@@ -16,7 +16,7 @@ public record ExternalProbeResult(bool Ok, string? Reason, string? Detail = null
 /// the host. Whatever cannot be shown to work is a no.
 /// </summary>
 public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> docker, string namePrefix = ExternalAppProbe.NamePrefix,
-    TimeProvider? time = null, Action<string>? log = null)
+    TimeProvider? time = null, Action<string>? log = null, string? runtime = null)
 {
     public const string NamePrefix = "aspireui-probe-";
 
@@ -33,8 +33,8 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
     private readonly Action<string> _log = log ?? Console.Error.WriteLine;
     private readonly Dictionary<string, (string? Changed, DateTimeOffset Asked, Task<ExternalProbeResult> Result)> _results = new();
 
-    public ExternalAppProbe(TargetService targets, string namePrefix = NamePrefix)
-        : this((target, timeoutMs, argv) => targets.Runner(target).RunArgv(timeoutMs, argv), namePrefix) { }
+    public ExternalAppProbe(TargetService targets, string namePrefix = NamePrefix, string? runtime = null)
+        : this((target, timeoutMs, argv) => targets.Runner(target).RunArgv(timeoutMs, argv), namePrefix, runtime: runtime) { }
 
     /// <summary>
     /// What a target answers. It is asked in the background, once however many wait for it, and the answer
@@ -93,18 +93,18 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
         {
             var network = run(["network", "create", "--internal", "--ipv6=false", "--opt", IsolatedNetwork, "--label", Label, name]);
             created = network.Ok;
-            return created ? Sandbox(run, name, update) : No($"This Docker host cannot create isolated networks. {update}", Line(network.Log));
+            return created ? Sandbox(run, name, update, runtime) : No($"This Docker host cannot create isolated networks. {update}", Line(network.Log));
         }
         finally
         {
-            run(["rm", "--force", name + "-alone", name + "-target", name + "-app", name + "-other", name + "-builder"]);
+            run(["rm", "--force", name + "-alone", name + "-target", name + "-app", name + "-other", name + "-runtime", name + "-builder"]);
             // Also after a create that failed: one that timed out may have made it.
             var removed = run(["network", "rm", name]);
             if (created && !removed.Ok) _log($"external apps: the network {name} of the probe is left behind: {Line(removed.Log)}");
         }
     }
 
-    private static ExternalProbeResult Sandbox(Func<string[], DeployResult> run, string network, string update)
+    private static ExternalProbeResult Sandbox(Func<string[], DeployResult> run, string network, string update, string? runtime)
     {
         var subnet = run(["network", "inspect", "--format", "{{(index .IPAM.Config 0).Subnet}}", network]);
         if (!subnet.Ok || !IPNetwork.TryParse(subnet.Log.Trim(), out var addresses))
@@ -165,6 +165,18 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
         if (!other.Ok || !seen.Contains("done")) return No("A container without a link did not run in an isolated network.", Line(other.Log));
         if (seen.Contains("alias")) return Wrong($"The name of a link is known to other containers of the network too. {update}");
         if (!seen.Contains("asked-name")) return NotAsked(NameIsKnown, "getent");
+
+        // The runtime the apps are to run with: docker has to know it, and the name of the gateway has to work in it.
+        if (runtime is not null)
+        {
+            var with = Run("runtime", "--runtime", runtime, "--link", $"{network}-target:{Alias}", HostCapabilities.ProbeImage, "sh", "-c",
+                $"nc -z -w 2 {Alias} 443 >/dev/null 2>&1 && echo tcp; echo done");
+            seen = Words(with);
+            if (!with.Ok || !seen.Contains("done"))
+                return No("The container runtime set in ASPIREUI_EXTERNAL_APPS_RUNTIME does not run a container on this Docker host. Install it there or take the setting away.", Line(with.Log));
+            if (!seen.Contains("tcp"))
+                return No("With the container runtime set in ASPIREUI_EXTERNAL_APPS_RUNTIME a container does not reach another one by the name of a link.");
+        }
 
         // What the builder does for each step of a Dockerfile: namespaces of its own and a /proc in them.
         var builder = Run("builder", [.. ExternalAppBuilder.Rootless, "--entrypoint", "rootlesskit", ExternalAppBuilder.BuilderImage,

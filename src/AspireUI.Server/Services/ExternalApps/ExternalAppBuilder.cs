@@ -131,11 +131,7 @@ public class ExternalAppBuilder
     }
 
     public ExternalAppBuilder(ExternalAppStore store, TargetService targets, string root, string namePrefix = NamePrefix)
-        : this(store, targets.Find, (target, env, line, stop, argv) =>
-        {
-            var runner = targets.Runner(target);
-            return runner.WithEnvironment(new Dictionary<string, string>([.. runner.Environment, .. env])).RunArgv(line, stop, argv);
-        }, root, namePrefix) { }
+        : this(store, targets.Find, targets.Docker, root, namePrefix) { }
 
     // ---- the archive
 

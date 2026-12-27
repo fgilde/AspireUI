@@ -12,6 +12,7 @@ public class ExternalAppProbeTests
     internal sealed class FakeHost
     {
         public string Prefix { get; init; } = "axtest-probe-";
+        public string? Runtime { get; init; }
         public List<string> Runs { get; } = [];
         public Dictionary<string, DeployResult> Answers { get; } = new()
         {
@@ -43,7 +44,7 @@ public class ExternalAppProbeTests
                 _ => argv[0],
             };
             return Answers.GetValueOrDefault(key) ?? new(true, "");
-        }, Prefix, Clock, Log.Add);
+        }, Prefix, Clock, Log.Add, Runtime);
     }
 
     internal sealed class Clock : TimeProvider
@@ -80,6 +81,26 @@ public class ExternalAppProbeTests
         Assert.Contains("need Docker Engine 28 or newer; this host runs 28.5.1", result.Reason);
         Assert.Contains("invalid gateway mode", result.Detail);
         Assert.DoesNotContain(host.Runs, r => r.StartsWith("run "));
+    }
+
+    [Theory]
+    [InlineData(true, "tcp\ndone", true)]
+    [InlineData(false, "docker: Error response from daemon: unknown or invalid runtime name: runsc", false)]
+    [InlineData(true, "done", false)]
+    public void A_runtime_that_is_set_has_to_work_on_the_host(bool ok, string log, bool passes)
+    {
+        var host = new FakeHost { Runtime = "runsc" };
+        host.Answers["runtime"] = new(ok, log);
+
+        var result = host.Probe.Ask(Local);
+
+        Assert.Equal(passes, result.Ok);
+        if (!passes) Assert.Contains("ASPIREUI_EXTERNAL_APPS_RUNTIME", result.Reason);
+        Assert.Contains(host.Runs, r => r.Contains(" --runtime runsc "));
+        // Without the setting nobody asks for one.
+        var without = new FakeHost();
+        without.Probe.Ask(Local);
+        Assert.DoesNotContain(without.Runs, r => r.Contains("--runtime"));
     }
 
     // Docker says first that it pulls the image, and the error comes later.

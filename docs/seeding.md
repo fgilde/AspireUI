@@ -18,6 +18,7 @@ entry adds exactly that one. The one exception is the value of an [external apps
 | `ASPIREUI_API_TOKENS` | Bearer tokens: `name:username:token`, `;`-separated |
 | `ASPIREUI_EXTERNAL_APPS_TOKEN` | Token for [external apps](#external-apps), 32 characters or more |
 | `ASPIREUI_EXTERNAL_APPS_PRIVATE_ORIGINS` | Private addresses the apps of that token may call, `;`-separated |
+| `ASPIREUI_EXTERNAL_APPS_RUNTIME` | Container runtime external apps run with, e.g. `runsc` (gVisor) |
 | `ASPIREUI_APP_SOURCES` | Store sources: `name=url`, `;`-separated |
 | `ASPIREUI_SEED_APPS` | Apps from the catalog: `id[@source][=name]`, `,`/`;`-separated |
 | `ASPIREUI_SEED_DIR` | Directories (or compose files) to import as stacks, `;`-separated |
@@ -100,9 +101,13 @@ The application sends the token in the header `X-AspireUI-Token`:
 | `GET /api/external/apps` | Its apps, with their environments and the state of their builds |
 | `GET /api/external/apps/{externalId}` | One of them |
 | `PUT /api/external/apps/{externalId}` | Creates or replaces an app: `{ "name", "owner", "labels", "keep" }`, where `keep` lists the revisions whose image stays |
-| `DELETE /api/external/apps/{externalId}` | Removes it with its images and its build cache; `204` also when it is gone already, `503` when the Docker host did not remove everything: the app is kept, delete it again later. An app whose token has no Docker host any more (its target was removed) cannot be deleted and goes on counting toward `maxApps`, until an operator gives the token a target |
+| `DELETE /api/external/apps/{externalId}` | Removes it with its environments, their data, its images and its build cache; `204` also when it is gone already, `503` when the Docker host did not remove everything: the app is kept, delete it again later. An app whose token has no Docker host any more (its target was removed) cannot be deleted and goes on counting toward `maxApps`, until an operator gives the token a target |
 | `POST /api/external/apps/{externalId}/builds/{revision}` | Builds the ZIP archive in the body (`application/zip`); `202` with the build |
 | `GET /api/external/apps/{externalId}/builds/{revision}` | State, error and log of a build; `?tail=100` for the last lines of the log only |
+| `PUT /api/external/apps/{externalId}/environments/{live or preview}` | Runs a built revision there; `202` with the environment, which is `deploying` |
+| `POST â€¦/environments/{environment}/start`, `â€¦/stop` | Starts (`202`) or stops (`200`) it |
+| `GET â€¦/environments/{environment}/logs?tail=200` | The last lines the app wrote, as text; 1 to 2,000 |
+| `DELETE â€¦/environments/{environment}?data=false` | Removes it. Its `/data` stays unless `data=true`; `204` also when it is gone already |
 
 `externalId` is the application's own id: up to 64 lower-case letters, digits and hyphens. `name` and
 `owner` are required, and what a `PUT` leaves out is empty afterwards. Errors are `{ "code", "message" }`:
@@ -148,6 +153,50 @@ a public address of its own can be reached at that address like any other.
 
 The Docker host has to allow user namespaces to users without root rights. Debian does; on Ubuntu 24.04 or
 newer set `kernel.apparmor_restrict_unprivileged_userns=0`. `GET /api/external/info` says so when it does not.
+
+#### Running an app
+
+```json
+{ "revision": "9f86d081â€¦", "port": 8080, "healthPath": "/health", "hosts": ["https://api.example.com"],
+  "env": { "API_KEY": "â€¦" }, "cpus": 0.25, "memoryMb": 256 }
+```
+
+`revision` and `port` are required, and a revision without a good build is refused. Anything else in the body is
+refused too, not ignored.
+
+| Field | Allowed |
+| --- | --- |
+| `port` | 1024 to 65535: where the app listens inside its container |
+| `healthPath` | A path of up to 200 characters, without a query |
+| `hosts` | Up to 50 origins such as `https://api.example.com`: lower case, no other port, no path, no address in numbers |
+| `env` | Up to 100 variables, each value up to 16,384 characters, the whole body up to 64 KB. The values are stored encrypted and never returned. `PORT` and `DATA_DIR` (`/data`) are set by AspireUI and cannot be sent |
+| `cpus`, `memoryMb` | From 0.01 CPUs and 6 MB up to the limits of the token (0.5 and 512). More than the token allows becomes the limit of the token, as does a value left out; zero and less is refused |
+| `dataMb` | More than zero. It is stored, but the size of `/data` is **not limited** yet |
+
+The number of processes is always the one of the token (`pids`, 128). A container is made of one fixed template. The app
+runs as user 10001 without any capability and without a way to gain one. Its file system is read-only, except `/tmp`
+(64 MB, in memory) and `/data`, a volume that belongs to that user and starts empty, whatever the image holds there. It is
+attached to an isolated network of its own, together with a gateway, which is the only thing with a published port. The
+app gets no folder and no device of the Docker host, no Docker socket and no swap. At most 10 MB of its log are kept.
+
+For now the gateway is closed in both directions: it does not pass requests to the app, and it lets the app reach none of
+its `hosts`. A deploy therefore ends as `failed`.
+
+An environment is `deploying`, `running`, `stopped` or `failed`. It is `running` once the health path answers with 2xx or
+3xx within 60 seconds, asked through the gateway; without a path any answer of the app counts. Otherwise it is `failed`,
+`reason` holds the last 20 lines of the log, and the version before it is started again with its own settings. With no
+version before it, the app is stopped. While an environment is being changed, another deploy or start gets `409`; a stop
+or a removal ends the deploy. A deploy that a restart of AspireUI cuts off is `failed` and has to be sent again.
+
+A stopped app stays stopped, also after a restart of AspireUI, and deploying the same revision again does not start it:
+that takes a start or another revision. `live` and `preview` have a `/data` of their own each. It survives deploys and the
+removal of the environment, unless that is asked for with `data=true`, and goes when the whole app is deleted.
+
+`ASPIREUI_EXTERNAL_APPS_RUNTIME` names another container runtime for the apps, such as gVisor's `runsc`, which puts a
+kernel of its own between the app and the Docker host. The runtime has to be installed there. When it does not work,
+`GET /api/external/info` says so, and nothing new is built or run.
+
+Like the builder, this template has not been verified on a Docker host yet.
 
 ### Apps and stacks
 

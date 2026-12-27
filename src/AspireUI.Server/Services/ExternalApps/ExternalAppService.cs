@@ -1,0 +1,476 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text.RegularExpressions;
+using AspireUI.Server.Models;
+
+namespace AspireUI.Server.Services.ExternalApps;
+
+/// <summary>Whether the app of an environment answers, asked once from this server through its gateway.</summary>
+public delegate Task<bool> ExternalAppAnswers(DeployTarget target, ExternalEnvironment environment, CancellationToken stop);
+
+/// <summary>
+/// Runs the environments of external apps: one compose project each, made of <see cref="ExternalAppCompose"/> and
+/// nothing else. One thing at a time happens to an environment. A deploy goes on in the background; to stop or
+/// remove an environment ends it.
+/// </summary>
+public class ExternalAppService
+{
+    public const string Restarted = "AspireUI was restarted during the deployment. Deploy again.";
+    public const string NoTarget = "This token has no Docker host any more, so nothing of the app can be removed. "
+        + "The app is kept until an operator gives the token a Docker host.";
+    public const int MostLogLines = 2000;
+
+    private const int MaxVariables = 100;
+    private const int MaxValue = 16 * 1024;
+    private const int MaxHosts = 50;
+    private const int LogLength = 200 * 1024;
+    private const string User = "10001:10001";
+    private static readonly TimeSpan UpTime = TimeSpan.FromMinutes(10);   // the first one pulls the gateway
+
+    private sealed class Work(bool canBeEnded)
+    {
+        public bool CanBeEnded => canBeEnded;
+        public CancellationTokenSource Stop { get; } = new();
+        public TaskCompletionSource Done { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private readonly ExternalAppStore _store;
+    private readonly ExternalAppBuilder _builder;
+    private readonly Func<string?, DeployTarget?> _targets;
+    private readonly ExternalDocker _docker;
+    private readonly Func<DeployTarget, IEnumerable<int>> _usedPorts;
+    private readonly ExternalAppAnswers _answers;
+    private readonly string _root, _prefix;
+    private readonly string? _runtime;
+    private readonly TimeSpan _patience;
+    private readonly Action<string> _log;
+    private readonly Lock _gate = new();
+    private readonly Lock _ports = new();
+    private readonly Dictionary<string, Work> _works = [];
+    private readonly HashSet<string> _removing = [];
+
+    /// <param name="targets">The Docker host of a token's target id; null when it is gone.</param>
+    /// <param name="root">A folder of its own. The compose files in it hold the values of the apps.</param>
+    /// <param name="usedPorts">What is taken on a Docker host already, apart from external apps.</param>
+    public ExternalAppService(ExternalAppStore store, ExternalAppBuilder builder, Func<string?, DeployTarget?> targets, ExternalDocker docker,
+        string root, Func<DeployTarget, IEnumerable<int>> usedPorts, string? runtime = null, ExternalAppAnswers? answers = null,
+        string namePrefix = ExternalAppBuilder.NamePrefix, TimeSpan? patience = null, Action<string>? log = null)
+    {
+        (_store, _builder, _targets, _docker, _usedPorts) = (store, builder, targets, docker, usedPorts);
+        (_root, _prefix, _runtime) = (Path.GetFullPath(root), namePrefix, runtime);
+        _answers = answers ?? Answers;
+        _patience = patience ?? TimeSpan.FromSeconds(60);
+        _log = log ?? Console.Error.WriteLine;
+    }
+
+    // ---- what a caller may ask for
+
+    /// <summary>What is wrong with a deploy, or null. The message names the field and not the value.</summary>
+    public static string? Problem(ExternalDeploy deploy)
+    {
+        if (!ExternalAppStore.IsRevision(deploy.Revision)) return "The revision has to be 64 hexadecimal digits in lower case.";
+        if (deploy.Port is < 1024 or > 65535) return "The port has to be a number from 1024 to 65535.";
+        // No "//" at the start, no query and nothing that could end the address it becomes a part of.
+        if (deploy.HealthPath is { } path && (path.Length > 200 || !Regex.IsMatch(path, @"\A/(?!/)[A-Za-z0-9._~!$&'()*+,;=:@%/-]*\z")))
+            return "The health path has to begin with one slash and be a path of up to 200 characters, without a query.";
+        if (deploy.Hosts.Count > MaxHosts || deploy.Hosts.Any(h => ExternalAppCompose.HostOf(h) is null))
+            return $"The hosts may be {MaxHosts} at most, each like https://api.example.com: lower case, without a port, a path or an address in numbers.";
+        if (deploy.Env.Count > MaxVariables || !deploy.Env.Keys.All(ExternalAppCompose.IsVariable))
+            return $"The environment may have {MaxVariables} variables at most, with names of letters, digits and underscores. PORT and DATA_DIR are set by AspireUI.";
+        if (deploy.Env.Values.Any(v => v is null || v.Length > MaxValue || v.Contains('\0')))
+            return $"A value of the environment has to be a text of up to {MaxValue} characters.";
+        if (deploy.Cpus is { } cpus && !(double.IsFinite(cpus) && cpus >= ExternalAppCompose.LeastCpus))
+            return $"The cpus have to be a number of 0.01 or more. Leave them out for the limit of the token.";
+        if (deploy.MemoryMb is < ExternalAppCompose.LeastMemoryMb)
+            return $"The memory has to be {ExternalAppCompose.LeastMemoryMb} MB or more. Leave it out for the limit of the token.";
+        return deploy.DataMb is <= 0 ? "The data has to be 1 MB or more. Leave it out for the limit of the token." : null;
+    }
+
+    // ---- deploy and start
+
+    /// <summary>
+    /// Takes a deploy and brings it up in the background; the answer is what the environment is now. A version that
+    /// does not come up gives way to the one before.
+    /// </summary>
+    public Task<ExternalEnvironment> DeployAsync(ExternalToken token, ExternalApp app, string environment, ExternalDeploy deploy, CancellationToken ct) =>
+        Task.Run(() => Deploy(token, app, environment, deploy, ct), ct);
+
+    private ExternalEnvironment Deploy(ExternalToken token, ExternalApp app, string environment, ExternalDeploy deploy, CancellationToken ct)
+    {
+        if (Problem(deploy) is { } problem) throw Invalid(problem);
+        RequireImage(app, deploy.Revision);
+        if (_targets(token.TargetId) is not { } target) throw NotReady("The Docker host of this token does not exist.");
+        if (ExternalAppDisk.Problem(_docker, target, _prefix, ct) is { } full) throw NotReady(full);
+
+        var work = Begin(app, environment, canBeEnded: true);
+        try
+        {
+            var before = _store.GetEnvironment(app.Id, environment);
+            // Only a version that answered once is one to go back to.
+            var previous = before is { CheckedAt: not null } && Values(before) is { } values
+                ? before with { Spec = before.Spec with { Env = values } } : null;
+            var stopped = before is { Wanted: false } && before.Spec.Revision == deploy.Revision;
+            var key = before is not null && _store.Reveal(before.GatewayKeyRef) is not null ? before.GatewayKeyRef
+                : _store.Keep(Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)), "external app gateway");
+            var used = before is null ? _usedPorts(target).ToHashSet() : [];
+            ExternalEnvironment row;
+            lock (_ports)
+            {
+                row = new(app.Id, environment, previous?.Revision ?? deploy.Revision, stopped ? "stopped" : "deploying", null,
+                    before?.HostPort ?? FreePort(target, used), key, deploy, !stopped, null);
+                try { row = _store.SaveEnvironment(row); }
+                catch (InvalidOperationException) { throw Missing(); }   // deleted a moment ago
+            }
+            if (stopped) End(app, environment, work);
+            else InBackground(app, environment, work, () => Bring(target, app, row, previous, work.Stop.Token));
+            return row;
+        }
+        catch { End(app, environment, work); throw; }
+    }
+
+    public void Start(ExternalApp app, string environment)
+    {
+        var target = TargetOf(app) ?? throw NotReady("The Docker host of this token does not exist.");
+        var work = Begin(app, environment, canBeEnded: true);
+        try
+        {
+            var row = _store.GetEnvironment(app.Id, environment) ?? throw Missing();
+            RequireImage(app, row.Spec.Revision);
+            row = _store.SaveEnvironment(row with { Wanted = true, State = "deploying", Reason = null });
+            InBackground(app, environment, work, () => Bring(target, app, row, null, work.Stop.Token));
+        }
+        catch { End(app, environment, work); throw; }
+    }
+
+    private void Bring(DeployTarget target, ExternalApp app, ExternalEnvironment row, ExternalEnvironment? previous, CancellationToken stop)
+    {
+        var problem = Up(target, app, row, stop) ?? Wait(target, app, row, stop);
+        if (stop.IsCancellationRequested) return;   // whoever ended it says what the environment is now
+        if (problem is null)
+        {
+            _store.SaveEnvironment(row with { Revision = row.Spec.Revision, State = "running", CheckedAt = Now() });
+            return;
+        }
+        if (previous is null)
+        {
+            Compose(target, app, row, UpTime, stop, "stop");   // it would be restarted for ever
+            if (!stop.IsCancellationRequested) _store.SetState(app.Id, row.Name, "failed", problem, row.CheckedAt);
+            return;
+        }
+        var back = _store.SaveEnvironment(previous with { State = "deploying" });
+        if (!back.Wanted) Compose(target, app, back, UpTime, stop, "stop");
+        else if (Up(target, app, back, stop) is not null) problem += "\nThe version before could not be started again.";
+        if (!stop.IsCancellationRequested) _store.SetState(app.Id, back.Name, "failed", problem, back.CheckedAt);
+    }
+
+    // The containers as the row says. A sentence for the caller, or null.
+    private string? Up(DeployTarget target, ExternalApp app, ExternalEnvironment row, CancellationToken stop)
+    {
+        const string failed = "It could not be started on the Docker host.";
+        if (Values(row) is not { } values) return "The values of its environment cannot be read any more. Deploy it again with all of them.";
+        var project = Project(app, row.Name);
+        try { WriteFile(app, row, values); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            _log($"external apps: {project}: its compose file could not be written: {e.Message}");
+            return failed;
+        }
+        // Made here and not by compose, which would start the app before the folder is its own. With compose's labels,
+        // so that it takes the volume for the one it looks for. Every time: it changes nothing the second time, and a
+        // first deploy that was cut off between the two commands is not lost.
+        var label = $"{ExternalAppBuilder.Label}={app.Id}";
+        var made = Run(target, UpTime, stop, "volume", "create", "--label", label, "--label", $"com.docker.compose.project={project}",
+            "--label", "com.docker.compose.volume=data", project + "_data");
+        if (made.Ok)
+            made = Run(target, UpTime, stop, "run", "--rm", "--name", project + "-owner", "--label", label, "--network", "none", "--read-only",
+                "--cap-drop", "ALL", "--cap-add", "CHOWN", "--security-opt", "no-new-privileges", "--volume", project + "_data:/data",
+                HostCapabilities.ProbeImage, "chown", User, "/data");
+        // Always anew: compose does not see that only the content of a config changed, and the gateway would go on
+        // with the hosts of before.
+        if (made.Ok) made = Compose(target, app, row, UpTime, stop, "up", "--detach", "--force-recreate", "--no-build", "--quiet-pull");
+        if (made.Ok) return null;
+        _log($"external apps: {project} was not started: {Without(values.Values, made.Log)}");
+        return failed;
+    }
+
+    private string? Wait(DeployTarget target, ExternalApp app, ExternalEnvironment row, CancellationToken stop)
+    {
+        for (var since = Stopwatch.StartNew(); since.Elapsed < _patience && !stop.IsCancellationRequested; stop.WaitHandle.WaitOne(_patience / 60))
+            if (_answers(target, row, stop).GetAwaiter().GetResult()) return null;
+        if (stop.IsCancellationRequested) return null;
+        var problem = $"It did not answer within {_patience.TotalSeconds:0} seconds.";
+        var (ok, log) = Log(target, app, row, 20);
+        return ok && log.Length > 0 ? $"{problem} The end of its log:\n{log}" : problem;
+    }
+
+    /// <summary>
+    /// Fails the deploys that were cut off when the server stopped. To be called once at the start. What is
+    /// stopped stays stopped: docker keeps that itself.
+    /// </summary>
+    public void Recover()
+    {
+        foreach (var app in _store.ListAllApps())
+            foreach (var row in _store.ListEnvironments(app.Id).Where(e => e.State == "deploying"))
+                _store.SetState(app.Id, row.Name, "failed", Restarted, null);
+    }
+
+    // ---- stop, remove, logs
+
+    public void Stop(ExternalApp app, string environment, string? reason = null)
+    {
+        var target = TargetOf(app) ?? throw NotReady("The Docker host of this token does not exist.");
+        var work = Begin(app, environment, canBeEnded: false, endOther: true);
+        try
+        {
+            var row = _store.GetEnvironment(app.Id, environment) ?? throw Missing();
+            row = _store.SaveEnvironment(row with { Wanted = false });
+            var stopped = Compose(target, app, row, ExternalAppBuilder.CleanTime, default, "stop", "--timeout", "5");
+            if (stopped.Ok) { _store.SetState(app.Id, environment, "stopped", reason, row.CheckedAt); return; }
+            _log($"external apps: {Project(app, environment)} was not stopped: {stopped.Log}");
+            const string problem = "The Docker host did not stop the app. Try again later.";
+            if (row.State == "deploying") _store.SetState(app.Id, environment, "failed", problem, row.CheckedAt);   // nobody deploys any more
+            throw NotReady(problem);
+        }
+        finally { End(app, environment, work); }
+    }
+
+    /// <summary>
+    /// Removes an environment, or without one the whole app: its environments, what its builds left, its records.
+    /// <paramref name="data"/> is /data too. A step that fails ends it and leaves the records, so that the next
+    /// call goes on. What is gone already is no failure.
+    /// </summary>
+    public void Remove(ExternalApp app, string? environment, bool data)
+    {
+        if (environment is not null)
+        {
+            var work = Begin(app, environment, canBeEnded: false, endOther: true);
+            try { RemoveOne(app, environment, data); }
+            finally { End(app, environment, work); }
+            return;
+        }
+        lock (_gate) if (!_removing.Add(app.Id)) throw Busy();
+        try
+        {
+            foreach (var name in new[] { "preview", "live" })
+            {
+                var work = Begin(app, name, canBeEnded: false, endOther: true, removesApp: true);
+                try { RemoveOne(app, name, data); }
+                finally { End(app, name, work); }
+            }
+            if (!_builder.Remove(app).GetAwaiter().GetResult()) throw Kept();
+            _store.DeleteApp(app.Id);
+        }
+        finally { lock (_gate) _removing.Remove(app.Id); }
+    }
+
+    private void RemoveOne(ExternalApp app, string environment, bool data)
+    {
+        var row = _store.GetEnvironment(app.Id, environment);
+        if (row is null && !data) return;
+        var target = TargetOf(app) ?? throw NotReady(NoTarget);
+        var project = Project(app, environment);
+        void Step(DeployResult result)
+        {
+            if (result.Ok) return;
+            _log($"external apps: {project} was not removed: {result.Log}");
+            throw Kept();
+        }
+        if (row is not null)
+        {
+            Step(Compose(target, app, row, ExternalAppBuilder.CleanTime, default, "down", "--timeout", "5", "--remove-orphans"));
+            // Compose is content when a network is still in use, and then nobody would know of it any more.
+            Step(Run(target, ExternalAppBuilder.CleanTime, default, "network", "rm", "--force", project + "_inner", project + "_outer"));
+        }
+        // Also without a row: an environment removed before has kept its data.
+        if (data) Step(Run(target, ExternalAppBuilder.CleanTime, default, "volume", "rm", "--force", project + "_data"));
+        try { if (Directory.Exists(Folder(app, environment))) Directory.Delete(Folder(app, environment), recursive: true); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Step(new(false, e.Message)); }   // it holds secrets
+        _store.DeleteEnvironment(app.Id, environment);
+    }
+
+    /// <summary>The last lines the app wrote, of the version that is there now.</summary>
+    public string Logs(ExternalApp app, string environment, int tail)
+    {
+        var row = _store.GetEnvironment(app.Id, environment) ?? throw Missing();
+        var target = TargetOf(app) ?? throw NotReady("The Docker host of this token does not exist.");
+        var (ok, log) = Log(target, app, row, Math.Clamp(tail, 1, MostLogLines));
+        return ok ? log : throw NotReady("The Docker host did not give the log. Try again later.");
+    }
+
+    private (bool Ok, string Log) Log(DeployTarget target, ExternalApp app, ExternalEnvironment row, int tail)
+    {
+        // Line by line: an app writes to both outputs, and only this way neither is left out.
+        var lines = new List<string>();
+        using var time = new CancellationTokenSource(ExternalAppBuilder.CleanTime);
+        DeployResult result;
+        try
+        {
+            result = _docker(target, new Dictionary<string, string>(), line => { lock (lines) lines.Add(line); }, time.Token,
+                [.. Project(app, row), "logs", "--no-color", "--no-log-prefix", "--tail", tail.ToString(), "app"]);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { result = new(false, e.Message); }
+        lock (lines)
+        {
+            if (!result.Ok) _log($"external apps: no log of {Project(app, row.Name)}: {string.Join(" | ", lines.TakeLast(5))} {result.Log}");
+            var log = string.Join('\n', lines.TakeLast(tail));
+            return (result.Ok, log.Length > LogLength ? log[^LogLength..] : log);
+        }
+    }
+
+    // ---- one thing at a time
+
+    // Whoever stops or removes ends a deploy, and waits for anything else.
+    private Work Begin(ExternalApp app, string environment, bool canBeEnded, bool endOther = false, bool removesApp = false)
+    {
+        while (true)
+        {
+            Work? there;
+            lock (_gate)
+            {
+                if (!removesApp && _removing.Contains(app.Id)) throw Busy();
+                if (!_works.TryGetValue(app.Id + environment, out there)) return _works[app.Id + environment] = new(canBeEnded);
+                if (!endOther) throw Busy();
+                if (there.CanBeEnded) there.Stop.Cancel();
+            }
+            there.Done.Task.Wait();
+        }
+    }
+
+    private void End(ExternalApp app, string environment, Work work)
+    {
+        lock (_gate) _works.Remove(app.Id + environment);
+        work.Done.TrySetResult();
+    }
+
+    private void InBackground(ExternalApp app, string environment, Work work, Action what) => Task.Factory.StartNew(() =>
+    {
+        try { what(); }
+        catch (Exception e)
+        {
+            _log($"external apps: {Project(app, environment)}: {e.Message}");
+            try { _store.SetState(app.Id, environment, "failed", "It could not be started on this server.", null); }
+            catch (Exception again) { _log($"external apps: {Project(app, environment)}: {again.Message}"); }
+        }
+        finally { End(app, environment, work); }
+    }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    // ---- names, files and commands
+
+    private string Project(ExternalApp app, string environment) =>
+        _prefix + ExternalAppStore.DockerName(app.Id, environment)[ExternalAppBuilder.NamePrefix.Length..];
+
+    private string Folder(ExternalApp app, string environment) => Path.Combine(_root, app.Id, environment);
+
+    // The project of an environment with its file, which is made again when it is gone. The values are of no use to
+    // the commands that come this way; "up" has written the file just before.
+    private string[] Project(ExternalApp app, ExternalEnvironment row)
+    {
+        var file = Path.Combine(Folder(app, row.Name), "compose.yaml");
+        if (!File.Exists(file)) WriteFile(app, row, new Dictionary<string, string>());
+        return ["compose", "--project-name", Project(app, row.Name), "--file", file];
+    }
+
+    private void WriteFile(ExternalApp app, ExternalEnvironment row, IReadOnlyDictionary<string, string> values)
+    {
+        var limits = _store.FindToken(app.TokenId)!.Limits;
+        var text = ExternalAppCompose.Write(new(_store.GetBuild(app.Id, row.Spec.Revision)?.Image ?? "none", row.Spec with { Env = values },
+            limits, row.HostPort, Runtime: _runtime));
+        var folder = Directory.CreateDirectory(Folder(app, row.Name)).FullName;
+        var next = Path.Combine(folder, "next.yaml");
+        // Guarded while it is empty, and put in place whole.
+        File.WriteAllText(next, "");
+        FileGuard.OwnerOnly(next);
+        File.WriteAllText(next, text);
+        File.Move(next, Path.Combine(folder, "compose.yaml"), overwrite: true);
+    }
+
+    private DeployResult Compose(DeployTarget target, ExternalApp app, ExternalEnvironment row, TimeSpan limit, CancellationToken stop, params string[] argv)
+    {
+        try { return Run(target, limit, stop, [.. Project(app, row), .. argv]); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return new(false, e.Message); }
+    }
+
+    private DeployResult Run(DeployTarget target, TimeSpan limit, CancellationToken stop, params string[] argv)
+    {
+        using var time = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        time.CancelAfter(limit);
+        return _docker(target, new Dictionary<string, string>(), null, time.Token, argv);
+    }
+
+    private DeployTarget? TargetOf(ExternalApp app) => _store.FindToken(app.TokenId) is { } token ? _targets(token.TargetId) : null;
+
+    // Null when one of them cannot be decrypted any more.
+    private Dictionary<string, string>? Values(ExternalEnvironment row)
+    {
+        var values = row.Spec.Env.ToDictionary(e => e.Key, e => _store.Reveal(e.Value));
+        return values.ContainsValue(null) ? null : values.ToDictionary(e => e.Key, e => e.Value!);
+    }
+
+    private static string Without(IEnumerable<string> secrets, string text) =>
+        secrets.Where(s => s.Length > 3).OrderByDescending(s => s.Length).Aggregate(text, (t, s) => t.Replace(s, "***"));
+
+    private int FreePort(DeployTarget target, HashSet<int> used)
+    {
+        // Also those of stopped ones, which docker does not list. Of every host: there are ports enough.
+        foreach (var other in _store.ListAllApps().SelectMany(a => _store.ListEnvironments(a.Id))) used.Add(other.HostPort);
+        try { return HostingService.AllocateHostPort(used, target.PortFrom, target.PortTo, target.IsLocal ? HostingService.PortFree : null); }
+        catch (InvalidOperationException) { throw NotReady("The Docker host has no free port for another app."); }
+    }
+
+    private void RequireImage(ExternalApp app, string revision)
+    {
+        if (_store.GetBuild(app.Id, revision) is not { State: "succeeded", Image: not null })
+            throw Invalid("This revision has no build that succeeded. Build it first.");
+    }
+
+    private static ExternalAppRefused Invalid(string message) => new(StatusCodes.Status422UnprocessableEntity, "external.invalid", message);
+    private static ExternalAppRefused NotReady(string message) => new(StatusCodes.Status503ServiceUnavailable, "external.not_ready", message);
+    private static ExternalAppRefused Missing() => new(StatusCodes.Status404NotFound, "external.not_found", "There is nothing here for this token.");
+    private static ExternalAppRefused Kept() => NotReady("The Docker host did not remove everything. What is left is kept in the records; delete it again later.");
+    private static ExternalAppRefused Busy() => new(StatusCodes.Status409Conflict, "external.limit",
+        "Something else is being done with this environment. Try again when it has ended.");
+    private static string Now() => DateTime.UtcNow.ToString("O");
+
+    // ---- does it answer
+
+    // What an app answers is a stranger's: no redirect is followed, no cookie kept, no body read.
+    private static readonly HttpClient Http = new(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = false, UseCookies = false, UseProxy = false, ConnectTimeout = TimeSpan.FromSeconds(3),
+        PooledConnectionLifetime = TimeSpan.Zero,
+    }) { Timeout = TimeSpan.FromSeconds(5) };
+
+    private static async Task<bool> Answers(DeployTarget target, ExternalEnvironment environment, CancellationToken stop)
+    {
+        foreach (var host in Addresses(target))
+            try
+            {
+                var address = new UriBuilder("http", host, environment.HostPort, environment.Spec.HealthPath ?? "/").Uri;
+                using var answer = await Http.GetAsync(address, HttpCompletionOption.ResponseHeadersRead, stop);
+                return IsUp((int)answer.StatusCode, environment.Spec.HealthPath);
+            }
+            catch (Exception e) when (e is HttpRequestException or OperationCanceledException) { }
+        return false;
+    }
+
+    /// <summary>
+    /// Without a path any answer of the app will do. A connection alone says nothing: it is the gateway that takes
+    /// it, and when the gateway does not reach the app it answers 502, 503 or 504 itself.
+    /// </summary>
+    public static bool IsUp(int status, string? healthPath) =>
+        healthPath is null ? status is not (502 or 503 or 504) : status is >= 200 and < 400;
+
+    /// <summary>Where the ports of a Docker host are reached from this server; the first that answers.</summary>
+    public static IReadOnlyList<string> Addresses(DeployTarget target)
+    {
+        if (target.Ssh is { } ssh) return [ssh.Host];
+        if (target.DockerHost is { Length: > 0 } tcp && Uri.TryCreate(tcp, UriKind.Absolute, out var uri)) return [uri.Host];
+        if (!File.Exists("/.dockerenv")) return ["localhost"];
+        // In a container this machine is the gateway of its network, unless it shares the network of the host.
+        return ["localhost", .. NetworkInterface.GetAllNetworkInterfaces().SelectMany(n => n.GetIPProperties().GatewayAddresses)
+            .Select(g => g.Address).Where(a => a.AddressFamily == AddressFamily.InterNetwork && !a.Equals(IPAddress.Any)).Select(a => a.ToString())];
+    }
+}

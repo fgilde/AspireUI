@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using AspireUI.Server.Models;
 using AspireUI.Server.Services;
 using AspireUI.Server.Services.ExternalApps;
@@ -48,6 +49,7 @@ public static class ExternalAppEndpoints
         var probe = app.Services.GetRequiredService<ExternalAppProbe>();
         var targets = app.Services.GetRequiredService<TargetService>();
         var builder = app.Services.GetRequiredService<ExternalAppBuilder>();
+        var service = app.Services.GetRequiredService<ExternalAppService>();
 
         // Anonymous for the schemes of the users only: UseExternalAppToken lets nobody in without a token.
         // A body has a limit of its own on each route, so no handler binds it.
@@ -67,8 +69,7 @@ public static class ExternalAppEndpoints
         object View(ExternalApp a) => new
         {
             a.ExternalId, a.Name, a.Owner, a.Labels, a.Keep,
-            environments = store.ListEnvironments(a.Id)
-                .Select(e => new { e.Name, e.Revision, e.State, e.Reason, e.Wanted, e.CheckedAt }),
+            environments = store.ListEnvironments(a.Id).Select(EnvironmentView),
             builds = store.ListBuilds(a.Id)
                 .Select(b => new { b.Revision, b.State, b.Error, b.CreatedAt, b.FinishedAt }),
         };
@@ -113,12 +114,7 @@ public static class ExternalAppEndpoints
             if (store.Find(Token(ctx).Id, externalId) is { } found)
             {
                 NameInAudit(ctx, found);
-                if (targets.Find(Token(ctx).TargetId) is null)
-                    return Error(StatusCodes.Status503ServiceUnavailable, "external.not_ready",
-                        "This token has no Docker host any more, so nothing of the app can be removed. The app is kept until an operator gives the token a Docker host.");
-                if (!await Remove(store, builder, found))
-                    return Error(StatusCodes.Status503ServiceUnavailable, "external.not_ready",
-                        "The Docker host did not remove everything of this app. The app is kept; delete it again later.");
+                await Task.Run(() => service.Remove(found, environment: null, data: true));
             }
             return Results.NoContent();
         });
@@ -161,19 +157,78 @@ public static class ExternalAppEndpoints
             return Results.Ok(BuildView(tail is null ? build : build with { Log = string.Join('\n', build.Log.TrimEnd('\n').Split('\n').TakeLast(lines)) }));
         });
 
-        api.Map("/{**rest}", (HttpContext _) => NotFound());
-    }
+        const string environments = "/apps/{externalId}/environments/{environment}";
 
-    /// <summary>Everything an app has: what is on the Docker host first, then its records. False, and the records stay, when the host kept something.</summary>
-    private static async Task<bool> Remove(ExternalAppStore store, ExternalAppBuilder builder, ExternalApp app)
-    {
-        if (!await builder.Remove(app)) return false;
-        store.DeleteApp(app.Id);
-        return true;
+        // The app of a route with an environment, by the caller's id for it.
+        ExternalApp Of(string externalId, string environment, HttpContext ctx)
+        {
+            if (store.Find(Token(ctx).Id, externalId) is not { } found) throw new ExternalAppRefused(StatusCodes.Status404NotFound, "external.not_found", Nothing);
+            NameInAudit(ctx, found);
+            return ExternalAppStore.IsEnvironment(environment) ? found
+                : throw new ExternalAppRefused(StatusCodes.Status422UnprocessableEntity, "external.invalid", "The environment has to be live or preview.");
+        }
+
+        async Task Ready(HttpContext ctx)
+        {
+            if (await Host(ctx) is { Ok: false } host) throw new ExternalAppRefused(StatusCodes.Status503ServiceUnavailable, "external.not_ready", host.Reason!);
+        }
+
+        IResult Now(ExternalApp found, string environment, int status) =>
+            store.GetEnvironment(found.Id, environment) is { } row ? Results.Json(EnvironmentView(row), statusCode: status) : NotFound();
+
+        api.MapPut(environments, async (string externalId, string environment, HttpContext ctx) =>
+        {
+            var found = Of(externalId, environment, ctx);
+            if (await ReadBody<DeployRequest>(ctx, Strict) is not { } body)
+                return Invalid("The body has to be a JSON object with revision, port, healthPath, hosts, env, cpus, memoryMb and dataMb and nothing else, "
+                    + $"of {MaxBodyBytes / 1024} KB at most.");
+            var deploy = new ExternalDeploy(body.Revision ?? "", body.Port ?? 0, body.HealthPath, body.Hosts?.Select(h => h ?? "").ToList() ?? [],
+                body.Env?.ToDictionary(e => e.Key, e => e.Value!) ?? [], body.Cpus, body.MemoryMb, body.DataMb);
+            if (ExternalAppService.Problem(deploy) is { } problem) return Invalid(problem);
+            await Ready(ctx);
+            return Results.Json(EnvironmentView(await service.DeployAsync(Token(ctx), found, environment, deploy, ctx.RequestAborted)),
+                statusCode: StatusCodes.Status202Accepted);
+        });
+
+        api.MapPost(environments + "/start", async (string externalId, string environment, HttpContext ctx) =>
+        {
+            var found = Of(externalId, environment, ctx);
+            await Ready(ctx);
+            await Task.Run(() => service.Start(found, environment));
+            return Now(found, environment, StatusCodes.Status202Accepted);
+        });
+
+        api.MapPost(environments + "/stop", async (string externalId, string environment, HttpContext ctx) =>
+        {
+            var found = Of(externalId, environment, ctx);
+            await Task.Run(() => service.Stop(found, environment));
+            return Now(found, environment, StatusCodes.Status200OK);
+        });
+
+        api.MapDelete(environments, async (string externalId, string environment, string? data, HttpContext ctx) =>
+        {
+            // Whoever wants the data gone has to have written it right.
+            if (data is not (null or "true" or "false")) return Invalid("data has to be true or false.");
+            var found = Of(externalId, environment, ctx);
+            await Task.Run(() => service.Remove(found, environment, data == "true"));
+            return Results.NoContent();
+        });
+
+        api.MapGet(environments + "/logs", async (string externalId, string environment, string? tail, HttpContext ctx) =>
+        {
+            var found = Of(externalId, environment, ctx);
+            var lines = 200;
+            if (tail is not null && !(int.TryParse(tail, out lines) && lines is >= 1 and <= ExternalAppService.MostLogLines))
+                return Invalid($"The tail has to be a number of lines from 1 to {ExternalAppService.MostLogLines}.");
+            return Results.Text(await Task.Run(() => service.Logs(found, environment, lines)), "text/plain; charset=utf-8");
+        });
+
+        api.Map("/{**rest}", (HttpContext _) => NotFound());
     }
 
     // Without our own id and the name of the image, which are nobody's business outside.
     private static object BuildView(ExternalBuild b) => new { b.Revision, b.State, b.Error, b.Log, b.CreatedAt, b.FinishedAt };
+    private static object EnvironmentView(ExternalEnvironment e) => new { e.Name, e.Revision, e.State, e.Reason, e.Wanted, e.CheckedAt };
     private static IResult Accepted(ExternalBuild build) => Results.Json(BuildView(build), statusCode: StatusCodes.Status202Accepted);
     private static IResult Invalid(string message) => Error(StatusCodes.Status422UnprocessableEntity, "external.invalid", message);
 
@@ -185,14 +240,18 @@ public static class ExternalAppEndpoints
     private static IResult Error(int status, string code, string message) => Results.Json(new { code, message }, statusCode: status);
 
     // The same words for an unknown app and for one of another token.
-    private static IResult NotFound() => Error(StatusCodes.Status404NotFound, "external.not_found", "There is nothing here for this token.");
+    private const string Nothing = "There is nothing here for this token.";
+    private static IResult NotFound() => Error(StatusCodes.Status404NotFound, "external.not_found", Nothing);
+
+    // What a deploy may not set is refused and not left out in silence.
+    private static readonly JsonSerializerOptions Strict = new(JsonSerializerDefaults.Web) { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
 
     /// <summary>The body, or null when it is too large or not what was asked for.</summary>
-    private static async Task<T?> ReadBody<T>(HttpContext ctx) where T : class
+    private static async Task<T?> ReadBody<T>(HttpContext ctx, JsonSerializerOptions? options = null) where T : class
     {
         if (ctx.Request.ContentLength > MaxBodyBytes) return null;
         if (ctx.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } size) size.MaxRequestBodySize = MaxBodyBytes;
-        try { return await JsonSerializer.DeserializeAsync<T>(ctx.Request.Body, JsonSerializerOptions.Web, ctx.RequestAborted); }
+        try { return await JsonSerializer.DeserializeAsync<T>(ctx.Request.Body, options ?? JsonSerializerOptions.Web, ctx.RequestAborted); }
         catch (Exception e) when (e is JsonException or BadHttpRequestException) { return null; }
     }
 
@@ -213,5 +272,7 @@ public static class ExternalAppEndpoints
     private static bool IsText(string? value) =>
         !string.IsNullOrWhiteSpace(value) && value.Length <= MaxText && !value.Any(char.IsControl);
 
+    private record DeployRequest(string? Revision, int? Port, string? HealthPath, List<string?>? Hosts, Dictionary<string, string?>? Env,
+        double? Cpus, int? MemoryMb, int? DataMb);
     private record AppRequest(string? Name, string? Owner, Dictionary<string, string?>? Labels, List<string?>? Keep);
 }
