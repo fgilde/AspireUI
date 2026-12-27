@@ -20,13 +20,19 @@ using Microsoft.Extensions.Logging;
 public class ExternalAppFactory : NoAuthTestFactory
 {
     internal ExternalAppProbeTests.FakeHost Docker { get; } = new();
+    internal ExternalAppBuildTests.FakeDocker Builds { get; } = new();
     internal ConcurrentQueue<string> Log { get; } = new();
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         base.ConfigureWebHost(builder);
         builder.ConfigureLogging(l => l.AddProvider(new Lines(Log)).SetMinimumLevel(LogLevel.Trace));
-        builder.ConfigureTestServices(s => s.AddSingleton(_ => Docker.Probe));
+        builder.ConfigureTestServices(s =>
+        {
+            s.AddSingleton(_ => Docker.Probe);
+            s.AddSingleton(sp => new ExternalAppBuilder(sp.GetRequiredService<ExternalAppStore>(), sp.GetRequiredService<TargetService>().Find,
+                Builds.Run, Path.Combine(WorkspaceDir, "_external"), "axtest-"));
+        });
     }
 
     private sealed class Lines(ConcurrentQueue<string> log) : ILoggerProvider, ILogger

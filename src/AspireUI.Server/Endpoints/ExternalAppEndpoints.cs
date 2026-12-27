@@ -47,20 +47,17 @@ public static class ExternalAppEndpoints
         var store = app.Services.GetRequiredService<ExternalAppStore>();
         var probe = app.Services.GetRequiredService<ExternalAppProbe>();
         var targets = app.Services.GetRequiredService<TargetService>();
+        var builder = app.Services.GetRequiredService<ExternalAppBuilder>();
 
         // Anonymous for the schemes of the users only: UseExternalAppToken lets nobody in without a token.
         // A body has a limit of its own on each route, so no handler binds it.
         var api = app.MapGroup(Prefix).AllowAnonymous();
 
         // An unknown target is a no: TargetService would fall back to this machine.
-        async Task<ExternalProbeResult> Host(HttpContext ctx)
-        {
-            var id = Token(ctx).TargetId;
-            var target = targets.Resolve(id);
-            return id is null || target.Id == id
+        async Task<ExternalProbeResult> Host(HttpContext ctx) =>
+            targets.Find(Token(ctx).TargetId) is { } target
                 ? await probe.Check(target).WaitAsync(ctx.RequestAborted)
                 : new(false, "The Docker host of this token does not exist.");
-        }
 
         object View(ExternalApp a) => new
         {
@@ -87,7 +84,7 @@ public static class ExternalAppEndpoints
             var token = Token(ctx);
             var body = await ReadBody<AppRequest>(ctx);
             if (Problem(externalId, body) is { } problem)
-                return Error(StatusCodes.Status422UnprocessableEntity, "external.invalid", problem);
+                return Invalid(problem);
 
             var wanted = new ExternalApp(ExternalAppStore.NewAppId(), token.Id, externalId, body!.Name!.Trim(),
                 body.Owner!.Trim(), body.Labels?.ToDictionary(l => l.Key, l => l.Value!) ?? [], body.Keep?.Select(k => k!).Distinct().ToList() ?? []);
@@ -106,21 +103,63 @@ public static class ExternalAppEndpoints
             return Results.Ok(View(saved));
         });
 
-        api.MapDelete("/apps/{externalId}", (string externalId, HttpContext ctx) =>
+        api.MapDelete("/apps/{externalId}", async (string externalId, HttpContext ctx) =>
         {
             if (store.Find(Token(ctx).Id, externalId) is { } found)
             {
                 NameInAudit(ctx, found);
-                Remove(store, found);
+                await Remove(store, builder, found);
             }
             return Results.NoContent();
+        });
+
+        api.MapPost("/apps/{externalId}/builds/{revision}", async (string externalId, string revision, HttpContext ctx) =>
+        {
+            var token = Token(ctx);
+            if (store.Find(token.Id, externalId) is not { } found) return NotFound();
+            NameInAudit(ctx, found);
+            if (!ExternalAppStore.IsRevision(revision)) return Invalid("The revision has to be 64 hexadecimal digits in lower case.");
+            if (store.GetBuild(found.Id, revision) is { State: not "failed" } there) return Accepted(there);
+
+            if (ctx.Request.ContentType?.Split(';')[0].Trim().Equals("application/zip", StringComparison.OrdinalIgnoreCase) != true)
+                return Invalid("The body has to be a ZIP archive, sent as application/zip.");
+            var limit = token.Limits.ContextMb;
+            if (ctx.Request.ContentLength > limit * 1024L * 1024) return Invalid(ExternalAppBuilder.TooLarge(limit));
+            if (builder.IsFull(found.Id))
+                return Error(StatusCodes.Status409Conflict, "external.limit", "Other builds of this app are waiting. Try again when one has ended.");
+            if (await Host(ctx) is { Ok: false } host)
+                return Error(StatusCodes.Status503ServiceUnavailable, "external.not_ready", host.Reason!);
+
+            if (ctx.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } size) size.MaxRequestBodySize = limit * 1024L * 1024;
+            var (directory, problem) = (default(string), default(string));
+            try { (directory, problem) = await builder.Receive(found, ctx.Request.Body, limit, ctx.RequestAborted); }
+            catch (BadHttpRequestException) { problem = ExternalAppBuilder.TooLarge(limit); }
+            if (directory is null) return Invalid(problem!);
+            return builder.Enqueue(found, token, revision, directory) is { } build ? Accepted(build) : NotFound();
+        });
+
+        api.MapGet("/apps/{externalId}/builds/{revision}", (string externalId, string revision, string? tail, HttpContext ctx) =>
+        {
+            if (store.Find(Token(ctx).Id, externalId) is not { } found || store.GetBuild(found.Id, revision) is not { } build) return NotFound();
+            var lines = 0;
+            if (tail is not null && (!int.TryParse(tail, out lines) || lines < 1)) return Invalid("The tail has to be a number of lines.");
+            return Results.Ok(BuildView(tail is null ? build : build with { Log = string.Join('\n', build.Log.TrimEnd('\n').Split('\n').TakeLast(lines)) }));
         });
 
         api.Map("/{**rest}", (HttpContext _) => NotFound());
     }
 
-    /// <summary>Everything an app has on this server. What it gets on the Docker host goes here too, before its records.</summary>
-    private static void Remove(ExternalAppStore store, ExternalApp app) => store.DeleteApp(app.Id);
+    /// <summary>Everything an app has: what is on the Docker host first, then its records.</summary>
+    private static async Task Remove(ExternalAppStore store, ExternalAppBuilder builder, ExternalApp app)
+    {
+        await builder.Remove(app);
+        store.DeleteApp(app.Id);
+    }
+
+    // Without our own id and the name of the image, which are nobody's business outside.
+    private static object BuildView(ExternalBuild b) => new { b.Revision, b.State, b.Error, b.Log, b.CreatedAt, b.FinishedAt };
+    private static IResult Accepted(ExternalBuild build) => Results.Json(BuildView(build), statusCode: StatusCodes.Status202Accepted);
+    private static IResult Invalid(string message) => Error(StatusCodes.Status422UnprocessableEntity, "external.invalid", message);
 
     private static ExternalToken Token(HttpContext ctx) => (ExternalToken)ctx.Items[typeof(ExternalToken)]!;
 

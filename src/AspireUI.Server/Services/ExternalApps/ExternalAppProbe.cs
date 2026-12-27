@@ -24,7 +24,7 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
     public const string Label = "aspireui.external.probe=1";
 
     private static readonly Version OldestCompose = new(2, 23, 1);   // the first with inline configs
-    private const string IsolatedNetwork = "com.docker.network.bridge.gateway_mode_ipv4=isolated";
+    internal const string IsolatedNetwork = "com.docker.network.bridge.gateway_mode_ipv4=isolated";
     private const string Alias = "app.probe.example";
 
     private static readonly TimeSpan AskAgain = TimeSpan.FromMinutes(1);
@@ -97,7 +97,7 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
         }
         finally
         {
-            run(["rm", "--force", name + "-alone", name + "-target", name + "-app", name + "-other"]);
+            run(["rm", "--force", name + "-alone", name + "-target", name + "-app", name + "-other", name + "-builder"]);
             // Also after a create that failed: one that timed out may have made it.
             var removed = run(["network", "rm", name]);
             if (created && !removed.Ok) _log($"external apps: the network {name} of the probe is left behind: {Line(removed.Log)}");
@@ -164,7 +164,14 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
         seen = Words(other);
         if (!other.Ok || !seen.Contains("done")) return No("A container without a link did not run in an isolated network.", Line(other.Log));
         if (seen.Contains("alias")) return Wrong($"The name of a link is known to other containers of the network too. {update}");
-        return seen.Contains("asked-name") ? new(true, null) : NotAsked(NameIsKnown, "getent");
+        if (!seen.Contains("asked-name")) return NotAsked(NameIsKnown, "getent");
+
+        // What the builder does for each step of a Dockerfile: namespaces of its own and a /proc in them.
+        var builder = Run("builder", [.. ExternalAppBuilder.Rootless, "--entrypoint", "rootlesskit", ExternalAppBuilder.BuilderImage,
+            "unshare", "--mount", "--pid", "--fork", "--mount-proc", "echo", "done"]);
+        return builder.Ok && Words(builder).Contains("done") ? new(true, null)
+            : No("BuildKit does not run without root rights on this Docker host. It needs user namespaces for users without them: "
+                + "on Ubuntu 24.04 or newer set kernel.apparmor_restrict_unprivileged_userns=0.", Line(builder.Log));
     }
 
     private const string ReachesHost = "a container reaches the Docker host";

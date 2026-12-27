@@ -122,6 +122,20 @@ public class ExternalAppStoreTests
     }
 
     [Fact]
+    public void A_build_of_a_deleted_app_leaves_no_row()
+    {
+        var (store, _) = Fresh();
+        var app = App(Token(store).Id);
+        store.SaveApp(app);
+        var build = new ExternalBuild(app.Id, Revision, "running", "", null, null, "now", null);
+        Assert.True(store.SaveBuild(build));
+        store.DeleteApp(app.Id);
+
+        Assert.False(store.SaveBuild(build with { State = "succeeded" }));
+        Assert.Empty(store.ListBuilds(app.Id));
+    }
+
+    [Fact]
     public void An_app_is_deleted_whole_or_not_at_all()
     {
         var (store, db) = Fresh();

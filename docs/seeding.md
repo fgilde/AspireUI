@@ -100,12 +100,51 @@ The application sends the token in the header `X-AspireUI-Token`:
 | `GET /api/external/apps` | Its apps, with their environments and the state of their builds |
 | `GET /api/external/apps/{externalId}` | One of them |
 | `PUT /api/external/apps/{externalId}` | Creates or replaces an app: `{ "name", "owner", "labels", "keep" }`, where `keep` lists the revisions whose image stays |
-| `DELETE /api/external/apps/{externalId}` | Removes it; `204` also when it is gone already |
+| `DELETE /api/external/apps/{externalId}` | Removes it with its images and its build cache; `204` also when it is gone already |
+| `POST /api/external/apps/{externalId}/builds/{revision}` | Builds the ZIP archive in the body (`application/zip`); `202` with the build |
+| `GET /api/external/apps/{externalId}/builds/{revision}` | State, error and log of a build; `?tail=100` for the last lines of the log only |
 
 `externalId` is the application's own id: up to 64 lower-case letters, digits and hyphens. `name` and
 `owner` are required, and what a `PUT` leaves out is empty afterwards. Errors are `{ "code", "message" }`:
 `external.unauthorized` (401), `external.not_found` (404), `external.limit` (409), `external.invalid` (422)
 and `external.not_ready` (503).
+
+#### Builds
+
+A `revision` is 64 hexadecimal digits in lower case, usually the SHA-256 of the sources. The archive holds a
+`Dockerfile` in its root, and that is all of it AspireUI builds: a compose file, an AppHost or a script in it
+is only a file for the `Dockerfile` to use. A revision is built once. Sent again it answers with the build
+that is there, and a failed one is built anew. A build is `queued`, `running`, `succeeded` or `failed`. One
+runs at a time on the whole install, the others wait in order. A restart of AspireUI fails the running and
+the waiting ones, and they have to be sent again.
+
+| Limit | Value |
+| --- | --- |
+| Archive, packed and unpacked | `contextMb` of the token (50), 10,000 entries. No links, no `.git` folder, no names that leave the archive or are reserved on some system |
+| Time | `buildMinutes` of the token (10), then the builder is killed |
+| Image | `imageMb` of the token (1024). The only `VOLUME` it may declare is `/data` |
+| Builder | 2 CPUs, 2 GB of memory, 2 GB of cache kept per app |
+| Waiting | 3 unfinished builds per app |
+| Kept | The last 200 KB of a log; the images of the environments, of `keep` and of the three newest good builds |
+
+Each build gets a BuildKit container of its own, and every app has its own cache. The builder sits in an
+isolated Docker network whose only way out is a proxy, passed to the build as `HTTP_PROXY` and `HTTPS_PROXY`.
+The proxy lets through port 80, and TLS on port 443, to public addresses. It refuses private, loopback,
+link-local, carrier-grade NAT and multicast addresses, IPv4 and IPv6, and also a name that resolves to one. A
+tool that ignores these variables has no network. Base images come from public registries only: the build
+does not get the registry sign-ins of the server. A `# syntax=` line may name `docker/dockerfile` and no
+other image.
+
+How far this holds: builds run in a builder without root rights on the host. It is not a privileged
+container, it has neither the Docker socket nor a folder of the host, and each step runs in namespaces of its
+own. For that the container does without Docker's seccomp and AppArmor profiles, as BuildKit requires, so a
+hole in the kernel of the host is what stands between a hostile `Dockerfile` and the host. For people you do
+not know, use a Docker host of its own as the `target` of the token. Two more limits are worth knowing: what a
+step writes to the disk of the Docker host while it runs is limited by the time only, and a Docker host with
+a public address of its own can be reached at that address like any other.
+
+The Docker host has to allow user namespaces to users without root rights. Debian does; on Ubuntu 24.04 or
+newer set `kernel.apparmor_restrict_unprivileged_userns=0`. `GET /api/external/info` says so when it does not.
 
 ### Apps and stacks
 

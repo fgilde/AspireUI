@@ -133,6 +133,10 @@ public class ExternalAppStore
     public IReadOnlyList<ExternalToken> ListTokens() =>
         Query($"SELECT {TokenColumns} FROM external_tokens WHERE revoked_at IS NULL ORDER BY created_at DESC", ReadToken);
 
+    /// <summary>Also a revoked one: its apps go on, and are cleaned up on its target.</summary>
+    public ExternalToken? FindToken(string id) =>
+        Query($"SELECT {TokenColumns} FROM external_tokens WHERE id=$i", ReadToken, ("$i", id)).FirstOrDefault();
+
     /// <summary>Changes name, limits, private origins and target; the secret stays.</summary>
     public bool SaveToken(ExternalToken token)
     {
@@ -227,13 +231,17 @@ public class ExternalAppStore
     public IReadOnlyList<ExternalBuild> ListBuilds(string appId) =>
         Query($"SELECT {BuildColumns} FROM external_builds WHERE app_id=$a ORDER BY created_at DESC", ReadBuild, ("$a", appId));
 
-    public void SaveBuild(ExternalBuild build)
+    /// <summary>False, and nothing is written, when the app is gone.</summary>
+    public bool SaveBuild(ExternalBuild build)
     {
         Require(IsAppId(build.AppId), "app id");
         Require(IsRevision(build.Revision), "revision");
-        Execute($"INSERT OR REPLACE INTO external_builds ({BuildColumns}) VALUES ($a,$r,$s,$l,$i,$e,$c,$f)",
+        return Execute($"""
+            INSERT OR REPLACE INTO external_builds ({BuildColumns})
+            SELECT $a,$r,$s,$l,$i,$e,$c,$f WHERE EXISTS (SELECT 1 FROM external_apps WHERE id=$a)
+            """,
             ("$a", build.AppId), ("$r", build.Revision), ("$s", build.State), ("$l", build.Log), ("$i", build.Image),
-            ("$e", build.Error), ("$c", build.CreatedAt), ("$f", build.FinishedAt));
+            ("$e", build.Error), ("$c", build.CreatedAt), ("$f", build.FinishedAt)) > 0;
     }
 
     public void DeleteBuild(string appId, string revision) =>

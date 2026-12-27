@@ -28,6 +28,9 @@ public class TargetService(TargetStore targets, SecretStore secrets, string work
 
     public DeployTarget Resolve(string? id) => targets.Resolve(id);
 
+    /// <summary>The target with this id, the default one without an id, and null when it is gone: no other one instead.</summary>
+    public DeployTarget? Find(string? id) => Resolve(id) is var found && (id is null || found.Id == id) ? found : null;
+
     // One runner per target, rebuilt when the target changes (host, key, certificates).
     public DeployService Runner(DeployTarget t)
     {

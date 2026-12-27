@@ -24,6 +24,7 @@ public class ExternalAppProbeTests
             ["target"] = new(true, "id"),
             ["app"] = new(true, "alias\ngetent\narping\ntcp\ndone"),
             ["other"] = new(true, "asked-name\ndone"),
+            ["builder"] = new(true, "done"),
         };
 
         public List<string> Log { get; } = [];
@@ -118,7 +119,7 @@ public class ExternalAppProbeTests
         host.Probe.Ask(Local);
 
         var created = host.Runs.Where(r => r.StartsWith("network create") || r.StartsWith("run ")).ToList();
-        Assert.Equal(5, created.Count);
+        Assert.Equal(6, created.Count);
         Assert.All(created, r => Assert.Contains("--label aspireui.external.probe=1", r));
         Assert.All(created, r => Assert.Contains("aspireui-probe-", r));
         Assert.DoesNotContain(host.Runs, r => r.Contains("axtest"));
@@ -167,6 +168,8 @@ public class ExternalAppProbeTests
     [InlineData("other", true, "alias\ndone", "known to other containers")]
     [InlineData("other", true, "", "did not run")]
     [InlineData("network inspect", true, "", "could not be read")]
+    [InlineData("builder", false, "unshare: Operation not permitted", "without root rights")]
+    [InlineData("builder", true, "", "without root rights")]
     public void A_sandbox_that_does_not_hold_is_a_no_and_is_cleaned_up(string question, bool ok, string log, string reason)
     {
         var result = With(question, ok, log, out var host);

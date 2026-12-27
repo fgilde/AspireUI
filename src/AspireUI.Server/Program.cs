@@ -24,6 +24,8 @@ builder.Services.AddSingleton(_ => new ExternalAppStore(dbPath, new SecretStore(
 builder.Services.AddSingleton(_ => new TargetService(new TargetStore(dbPath), new SecretStore(dbPath, dataDir),
     Environment.GetEnvironmentVariable("WORKSPACE_DIR") ?? Path.Combine(dataDir, "workspace")));
 builder.Services.AddSingleton(sp => new ExternalAppProbe(sp.GetRequiredService<TargetService>()));
+builder.Services.AddSingleton(sp => new ExternalAppBuilder(sp.GetRequiredService<ExternalAppStore>(), sp.GetRequiredService<TargetService>(),
+    Path.Combine(Environment.GetEnvironmentVariable("WORKSPACE_DIR") ?? Path.Combine(dataDir, "workspace"), "_external")));
 // The agent tools check the caller's permissions, which means they need the request.
 builder.Services.AddHttpContextAccessor();
 // The agent tools are a service in their own right: the MCP transport resolves them, and so does the
@@ -66,6 +68,7 @@ builder.Services.AddOpenApi();
 var app = builder.Build();
 
 Seeder.Run();
+app.Services.GetRequiredService<ExternalAppBuilder>().Recover();
 
 app.MapOpenApi();
 app.MapScalarApiReference(o => o.WithTitle("AspireUI API").WithTheme(ScalarTheme.Purple));
