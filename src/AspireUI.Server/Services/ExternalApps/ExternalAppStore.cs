@@ -75,10 +75,8 @@ public class ExternalAppStore
         var secret = string.IsNullOrWhiteSpace(value)
             ? TokenPrefix + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32))
             : value.Trim();
-        Require(secret.Length >= ShortestSecret, $"token (at least {ShortestSecret} characters)");
-        // A seeded value may carry no prefix of ours: never show more than a third of it.
-        var shown = secret[..Math.Min(TokenPrefix.Length + 8, secret.Length / 3)];
-        var token = new ExternalToken("ext" + Guid.NewGuid().ToString("n")[..10], name.Trim(), shown, Now(), null,
+        RequireSecret(secret);
+        var token = new ExternalToken("ext" + Guid.NewGuid().ToString("n")[..10], name.Trim(), Shown(secret), Now(), null,
             limits, privateOrigins, targetId);
         Execute("INSERT INTO external_tokens (id,name,prefix,hash,created_at,limits,private_origins,target_id) VALUES ($i,$n,$p,$h,$c,$l,$o,$t)",
             ("$i", token.Id), ("$n", token.Name), ("$p", token.Prefix), ("$h", Hash(secret)), ("$c", token.CreatedAt),
@@ -86,11 +84,41 @@ public class ExternalAppStore
         return (token, secret);
     }
 
+    /// <summary>
+    /// A token whose value the caller of this server knows already. One that has this value stays as it is,
+    /// also when an administrator revoked it. Another value goes to the token of the same name, which is
+    /// valid again and keeps its apps, limits, origins and target.
+    /// </summary>
+    public void SeedToken(string name, string value, ExternalAppLimits limits, IReadOnlyList<string> privateOrigins, string? targetId)
+    {
+        Require(!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(value), "name or token");
+        lock (_writes)
+        {
+            if (Query("SELECT 1 FROM external_tokens WHERE hash=$h", r => r.GetInt32(0), ("$h", Hash(value.Trim()))).Count > 0) return;
+            RequireSecret(value.Trim());
+            var renewed = Execute("""
+                UPDATE external_tokens SET hash=$h, prefix=$p, revoked_at=NULL WHERE id = (SELECT id FROM external_tokens
+                    WHERE name=$n COLLATE NOCASE ORDER BY revoked_at IS NOT NULL, created_at DESC LIMIT 1)
+                """, ("$h", Hash(value.Trim())), ("$p", Shown(value.Trim())), ("$n", name.Trim()));
+            if (renewed == 0) CreateToken(name, limits, privateOrigins, targetId, value);
+        }
+    }
+
+    private static void RequireSecret(string secret) =>
+        Require(secret.Length >= ShortestSecret, $"token (at least {ShortestSecret} characters)");
+
+    // A seeded value may carry no prefix of ours: never show more than a third of it.
+    private static string Shown(string secret) => secret[..Math.Min(TokenPrefix.Length + 8, secret.Length / 3)];
+
     public ExternalToken? Resolve(string secret)
     {
         if (string.IsNullOrEmpty(secret)) return null;
-        var token = Query($"SELECT {TokenColumns} FROM external_tokens WHERE hash=$h AND revoked_at IS NULL", ReadToken,
-            ("$h", Hash(secret))).FirstOrDefault();
+        // All of them and compared here, so that the time taken tells nothing about a stored hash.
+        // ponytail: every token is read on each request, an index on a keyed hash if there are ever hundreds
+        var hash = Encoding.ASCII.GetBytes(Hash(secret));
+        var token = Query($"SELECT {TokenColumns},hash FROM external_tokens WHERE revoked_at IS NULL",
+                r => (Token: ReadToken(r), Hash: Encoding.ASCII.GetBytes(r.GetString(8))))
+            .Where(t => CryptographicOperations.FixedTimeEquals(t.Hash, hash)).Select(t => t.Token).FirstOrDefault();
         // Every request an app gets passes here, so the time is good to the minute and not a write each.
         if (token is not null && (token.LastUsed is null
                 || string.CompareOrdinal(token.LastUsed, DateTime.UtcNow.AddMinutes(-1).ToString("O")) < 0))
@@ -146,6 +174,22 @@ public class ExternalAppStore
             """, ("$i", app.Id), ("$t", app.TokenId), ("$e", app.ExternalId), ("$n", app.Name), ("$o", app.Owner),
             ("$l", ToJson(app.Labels)), ("$k", ToJson(app.Keep)));
         if (saved == 0) throw new InvalidOperationException("The app belongs to another token or has another external id.");
+    }
+
+    /// <summary>
+    /// Creates the app a caller means or changes the one it has, whose id then stays. Null when it would be
+    /// one more than <paramref name="maxApps"/>. Counted and written under one lock.
+    /// </summary>
+    public ExternalApp? PutApp(ExternalApp app, int maxApps)
+    {
+        lock (_writes)
+        {
+            var known = Find(app.TokenId, app.ExternalId);
+            if (known is null && ListApps(app.TokenId).Count >= maxApps) return null;
+            var saved = app with { Id = known?.Id ?? app.Id };
+            SaveApp(saved);
+            return saved;
+        }
     }
 
     /// <summary>Removes an app with its builds, its environments and their secrets: all of it or nothing.</summary>

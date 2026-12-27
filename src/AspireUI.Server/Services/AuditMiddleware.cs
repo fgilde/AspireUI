@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Security.Claims;
+using AspireUI.Server.Models;
 using Microsoft.AspNetCore.Routing.Patterns;
 
 namespace AspireUI.Server.Services;
@@ -48,8 +49,14 @@ public class AuditMiddleware(RequestDelegate next, AuditStore audit, StackStore 
         if (!ctx.Request.Path.StartsWithSegments("/api")) return false;
         if (HttpMethods.IsGet(ctx.Request.Method) || HttpMethods.IsHead(ctx.Request.Method)
             || HttpMethods.IsOptions(ctx.Request.Method)) return false;
-        return !Ignored.Contains(Route(ctx), StringComparer.OrdinalIgnoreCase);
+        var route = Route(ctx);
+        return !Ignored.Contains(route, StringComparer.OrdinalIgnoreCase) && !IsVisit(route);
     }
+
+    // What visitors of an external app send to it is passed on; it is no activity on this server.
+    private static bool IsVisit(string route) => IsExternal(route) && route.Contains("/proxy/", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsExternal(string route) => route.StartsWith("/api/external/", StringComparison.OrdinalIgnoreCase);
 
     private static string Route(HttpContext ctx) =>
         ctx.GetEndpoint() is Microsoft.AspNetCore.Routing.RouteEndpoint { RoutePattern: RoutePattern p }
@@ -58,12 +65,14 @@ public class AuditMiddleware(RequestDelegate next, AuditStore audit, StackStore 
 
     private void Write(HttpContext ctx, int ms)
     {
-        var id = ctx.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-        var name = ctx.User.Identity?.Name;
-        // An anonymous webhook is still somebody doing something; say so instead of leaving it blank.
-        var who = !string.IsNullOrEmpty(name) ? name : id is null ? "webhook" : id;
-
         var route = Route(ctx);
+        // On the routes of external apps it is the token that acts, whoever else is signed in.
+        var token = ctx.Items[typeof(ExternalToken)] as ExternalToken;
+        var id = token?.Id ?? ctx.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+        var name = token?.Name ?? ctx.User.Identity?.Name;
+        // An anonymous webhook is still somebody doing something; say so instead of leaving it blank.
+        var who = !string.IsNullOrEmpty(name) ? name : id ?? (IsExternal(route) ? "unknown token" : "webhook");
+
         var (targetId, target) = Subject(ctx);
         audit.Add(id, who, ctx.Request.Method, route, Action(ctx.Request.Method, route), targetId, target,
             ctx.Response.StatusCode, ms);

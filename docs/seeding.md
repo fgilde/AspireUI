@@ -7,7 +7,7 @@ Aspire AppHost passes env vars, not documents.
 
 Seeding is **idempotent by name**. An account, target, token, source or stack that is already there
 is left exactly as it is, so restarting with the same configuration changes nothing and adding one
-entry adds exactly that one.
+entry adds exactly that one. The one exception is the value of an [external apps](#external-apps) token.
 
 ## The short forms
 
@@ -16,6 +16,8 @@ entry adds exactly that one.
 | `ASPIREUI_USERS` | Accounts: `name:password[:permissions]`, `;`-separated |
 | `ASPIREUI_TARGETS` | Deploy targets: `name=uri`, `;`-separated |
 | `ASPIREUI_API_TOKENS` | Bearer tokens: `name:username:token`, `;`-separated |
+| `ASPIREUI_EXTERNAL_APPS_TOKEN` | Token for [external apps](#external-apps), 32 characters or more |
+| `ASPIREUI_EXTERNAL_APPS_PRIVATE_ORIGINS` | Private addresses the apps of that token may call, `;`-separated |
 | `ASPIREUI_APP_SOURCES` | Store sources: `name=url`, `;`-separated |
 | `ASPIREUI_SEED_APPS` | Apps from the catalog: `id[@source][=name]`, `,`/`;`-separated |
 | `ASPIREUI_SEED_DIR` | Directories (or compose files) to import as stacks, `;`-separated |
@@ -72,6 +74,37 @@ ASPIREUI_API_TOKENS=pipeline:ci:aspireui_the_value_your_ci_already_knows
 The value is given rather than generated: a token nobody knows is no use to a pipeline. The user has
 to exist (seed it in the same run) and the token inherits that user's permissions.
 
+### External apps
+
+```
+ASPIREUI_EXTERNAL_APPS_TOKEN=a_long_random_value_of_32_characters_or_more
+ASPIREUI_EXTERNAL_APPS_PRIVATE_ORIGINS=http://192.168.1.5:8080;http://10.0.0.7
+```
+
+Another application can keep apps of its own on this install. Its token belongs to no user: it opens
+`/api/external` and nothing else, and no session or api token of a user opens those routes. The variable
+seeds one token named `external`; the seed file takes any number under `externalTokens`, each with its own
+`limits`, `privateOrigins` and `target` (the name of a deploy target, this machine when left out).
+
+A token that is there already keeps its limits, private origins and target. Its value is the exception to
+the rule above: when it changes, the new value replaces the old one and the token keeps its apps. A token
+somebody revoked stays revoked until its value changes.
+
+The application sends the token in the header `X-AspireUI-Token`:
+
+| Route | Answer |
+| --- | --- |
+| `GET /api/external/info` | The limits of the token, and `ready` with the `reason` when this host cannot run external apps |
+| `GET /api/external/apps` | Its apps, with their environments and the state of their builds |
+| `GET /api/external/apps/{externalId}` | One of them |
+| `PUT /api/external/apps/{externalId}` | Creates or replaces an app: `{ "name", "owner", "labels", "keep" }`, where `keep` lists the revisions whose image stays |
+| `DELETE /api/external/apps/{externalId}` | Removes it; `204` also when it is gone already |
+
+`externalId` is the application's own id: up to 64 lower-case letters, digits and hyphens. `name` and
+`owner` are required, and what a `PUT` leaves out is empty afterwards. Errors are `{ "code", "message" }`:
+`external.unauthorized` (401), `external.not_found` (404), `external.limit` (409), `external.invalid` (422)
+and `external.not_ready` (503).
+
 ### Apps and stacks
 
 ```
@@ -105,6 +138,8 @@ ASPIREUI_SEED_DEPLOY=true
       "key": "/run/secrets/id_ed25519", "publicHost": "apps.example.com", "default": true }
   ],
   "tokens": [{ "name": "pipeline", "username": "kim", "token": "aspireui_known_value" }],
+  "externalTokens": [{ "name": "orders", "token": "a_long_random_value_of_32_characters_or_more",
+      "limits": { "maxApps": 5, "memoryMb": 256 }, "privateOrigins": ["http://192.168.1.5:8080"], "target": "nas" }],
   "appSources": [{ "name": "acme", "url": "https://apps.acme.test/apps.json" }],
   "settings": { "PublicHost": "apps.example.com", "NpmEnabled": "true", "NpmBaseUrl": "http://npm:81" },
   "apps": [{ "id": "vaultwarden", "name": "Passwords", "deploy": true }],

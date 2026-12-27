@@ -1,4 +1,6 @@
+using AspireUI.Server.Models;
 using AspireUI.Server.Services;
+using AspireUI.Server.Services.ExternalApps;
 
 namespace AspireUI.Server.Tests;
 
@@ -95,5 +97,113 @@ public class SeederTests
 
         Assert.Equal(1, users.Count());
         Assert.Single(stacks.List());
+    }
+
+    // ---- tokens of external apps
+
+    private const string ValueA = "ext-value-a-0123456789-0123456789";
+    private const string ValueB = "ext-value-b-0123456789-0123456789";
+
+    private static (ExternalAppStore Store, Action<Dictionary<string, string?>> Seed) External()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "aspireui-seedtest-" + Guid.NewGuid().ToString("n"));
+        Directory.CreateDirectory(root);
+        var db = Path.Combine(root, "t.db");
+        var store = new ExternalAppStore(db, new SecretStore(db));
+        return (store, env => Seeder.Seed(new UserStore(db), new StackStore(db), new SettingsStore(db), env,
+            new TargetStore(db), new SecretStore(db), externalApps: store));
+    }
+
+    private static Dictionary<string, string?> Env(string value) => new()
+    {
+        ["ASPIREUI_EXTERNAL_APPS_TOKEN"] = value,
+        ["ASPIREUI_EXTERNAL_APPS_PRIVATE_ORIGINS"] = "http://192.168.1.5:8080; http://10.0.0.2",
+    };
+
+    [Fact]
+    public void A_seeded_token_follows_its_new_value()
+    {
+        var (store, seed) = External();
+        seed(Env(ValueA));
+        var token = store.Resolve(ValueA)!;
+        Assert.Equal("external", token.Name);
+        Assert.Equal(["http://192.168.1.5:8080", "http://10.0.0.2"], token.PrivateOrigins);
+        Assert.Equal(new ExternalAppLimits(), token.Limits);
+        Assert.Null(token.TargetId);
+
+        // What an administrator set stays, and a restart with the same value changes nothing.
+        store.SaveToken(token with { Limits = new ExternalAppLimits(MaxApps: 3) });
+        seed(Env(ValueA));
+        Assert.Equal(3, Assert.Single(store.ListTokens()).Limits.MaxApps);
+
+        seed(Env(ValueB));
+        Assert.Null(store.Resolve(ValueA));
+        var renewed = store.Resolve(ValueB)!;
+        Assert.Equal((token.Id, 3), (renewed.Id, renewed.Limits.MaxApps));   // the same token, so its apps are still its own
+        Assert.Single(store.ListTokens());
+    }
+
+    [Fact]
+    public void A_revoked_seeded_token_stays_revoked()
+    {
+        var (store, seed) = External();
+        seed(Env(ValueA));
+        var id = store.Resolve(ValueA)!.Id;
+        store.DeleteToken(id);
+
+        seed(Env(ValueA));
+        Assert.Null(store.Resolve(ValueA));
+        Assert.Empty(store.ListTokens());
+
+        // Also next to a newer one of the same name that an administrator made.
+        var (_, made) = store.CreateToken("external", new ExternalAppLimits(), [], null);
+        seed(Env(ValueA));
+        Assert.Null(store.Resolve(ValueA));
+        Assert.NotNull(store.Resolve(made));
+        store.DeleteToken(store.Resolve(made)!.Id);
+
+        seed(Env(ValueB));
+        Assert.NotNull(store.Resolve(ValueB));
+        Assert.Null(store.Resolve(ValueA));
+    }
+
+    [Fact]
+    public void Two_values_for_one_name_do_not_undo_a_revocation()
+    {
+        var (store, seed) = External();
+        var env = Env(ValueB);
+        env["ASPIREUI_SEED"] = $$"""{ "externalTokens": [{ "name": "External", "token": "{{ValueA}}" }] }""";
+        seed(env);
+        store.DeleteToken(store.Resolve(ValueB)!.Id);
+
+        seed(env);
+
+        Assert.Null(store.Resolve(ValueA));
+        Assert.Null(store.Resolve(ValueB));
+    }
+
+    [Fact]
+    public void A_token_from_the_document_has_its_limits_and_target_and_a_bad_one_stops_nothing()
+    {
+        var (store, seed) = External();
+        seed(new()
+        {
+            ["ASPIREUI_TARGETS"] = "Big Box=ssh://deploy@box.example.com",
+            ["ASPIREUI_SEED"] = $$"""
+                { "externalTokens": [
+                    { "name": "short", "token": "too-short" },
+                    { "name": "none", "token": "{{ValueB}}", "limits": { "memoryMb": 0 } },
+                    { "token": "{{ValueB}}" },
+                    { "name": "empty" },
+                    { "name": "orders", "token": "{{ValueA}}", "limits": { "maxApps": 2 }, "target": "big box" },
+                    { "name": "lost", "token": "{{ValueB}}", "target": "no such box" } ] }
+                """,
+        });
+
+        Assert.Equal(["lost", "orders"], store.ListTokens().Select(t => t.Name).Order());
+        var orders = store.Resolve(ValueA)!;
+        Assert.Equal(new ExternalAppLimits(MaxApps: 2), orders.Limits);
+        Assert.Equal("big-box", orders.TargetId);
+        Assert.Equal("no such box", store.Resolve(ValueB)!.TargetId);
     }
 }

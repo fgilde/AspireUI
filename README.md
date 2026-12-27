@@ -269,6 +269,8 @@ containers on the host; see the security note in `docker-compose.yml`.
 | `ASPIREUI_USERS` | *(unset)*                   | Accounts: `name:password[:permissions]`, `;`-separated ([seeding](docs/seeding.md)) |
 | `ASPIREUI_TARGETS` | *(unset)*                 | Deploy targets: `name=ssh://user@host?key=…`, `;`-separated |
 | `ASPIREUI_API_TOKENS` | *(unset)*              | Bearer tokens for automation: `name:username:token` |
+| `ASPIREUI_EXTERNAL_APPS_TOKEN` | *(unset)*     | Token (32 characters or more) another application runs its own apps with ([external apps](docs/seeding.md#external-apps)) |
+| `ASPIREUI_EXTERNAL_APPS_PRIVATE_ORIGINS` | *(unset)* | Private addresses the apps of that token may call, e.g. `http://192.168.1.5:8080`, `;`-separated |
 | `ASPIREUI_APP_SOURCES` | *(unset)*             | Store sources: `name=url`, `;`-separated |
 | `ASPIREUI_SEED_APPS` | *(unset)*               | Apps from the catalog: `id[=name]`, `,`/`;`-separated |
 | `ASPIREUI_SEED_DIR` / `ASPIREUI_SEED_GIT` | *(unset)* | Directories / repositories to import as stacks |
@@ -311,6 +313,10 @@ The whole product is a REST API. The OpenAPI spec is at **`/openapi/v1.json`** w
 
 Auth is either the browser session cookie or a **personal access token**: create one under
 **Settings → API &amp; Agents** and send it as `Authorization: Bearer <token>` on any `/api/...` call.
+
+Another application that runs apps of its own here uses neither: it sends its token in the header
+`X-AspireUI-Token` to `/api/external/...` and reaches its own apps, nothing else. See
+[external apps](docs/seeding.md#external-apps).
 
 The same tools drive the **in-app assistant**: with an AI backend configured, a button in the bottom
 right corner of every page opens a chat with sessions that can answer questions *and* operate the

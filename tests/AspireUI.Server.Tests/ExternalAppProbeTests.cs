@@ -9,7 +9,7 @@ public class ExternalAppProbeTests
     private static readonly DeployTarget Local = new("local", "This machine", TargetKind.Local);
 
     /// <summary>A host that passes; a test changes the one answer it is about.</summary>
-    private sealed class FakeHost
+    internal sealed class FakeHost
     {
         public string Prefix { get; init; } = "axtest-probe-";
         public List<string> Runs { get; } = [];
@@ -65,7 +65,7 @@ public class ExternalAppProbeTests
 
         Assert.False(result.Ok);
         Assert.Contains("need Docker Engine 28 or newer; this host runs 28.5.1", result.Reason);
-        Assert.Contains("invalid gateway mode", result.Reason);
+        Assert.Contains("invalid gateway mode", result.Detail);
         Assert.DoesNotContain(host.Runs, r => r.StartsWith("run "));
     }
 
@@ -78,8 +78,25 @@ public class ExternalAppProbeTests
     {
         var result = With("alone", false, log, out _);
 
-        Assert.EndsWith(cause, result.Reason);
-        Assert.DoesNotContain("Unable to find image", result.Reason);
+        Assert.EndsWith(cause, result.Detail);
+        Assert.DoesNotContain("Unable to find image", result.Detail);
+    }
+
+    // The reason goes to the caller; what docker says may name addresses and stays here.
+    [Fact]
+    public void The_reason_never_repeats_what_docker_said()
+    {
+        const string raw = "Error response from daemon: dial tcp://10.1.2.3:2376";
+        foreach (var question in new FakeHost().Answers.Keys)
+        {
+            var result = With(question, false, raw, out _);
+            Assert.False(result.Ok);
+            Assert.DoesNotContain("10.1.2.3", result.Reason);
+        }
+        var odd = new FakeHost();
+        odd.Answers["version"] = new(true, "28 at tcp://10.1.2.3:2376");
+        odd.Answers["network create"] = new(false, raw);
+        Assert.Contains("runs an unknown version", odd.Probe.Check(Local).Reason);
     }
 
     [Fact]
@@ -130,7 +147,7 @@ public class ExternalAppProbeTests
     [InlineData("alone", true, "route\ndone", "a way out")]
     [InlineData("alone", true, "internet\ndone", "a way out")]
     [InlineData("alone", true, "", "did not run")]
-    [InlineData("alone", false, "pull access denied", "pull access denied")]
+    [InlineData("alone", false, "pull access denied", "did not run")]
     [InlineData("target", false, "OCI runtime error", "did not run")]
     [InlineData("app", true, "done", "name of a link")]
     [InlineData("app", true, "alias", "did not run")]
@@ -156,7 +173,8 @@ public class ExternalAppProbeTests
         var result = host.Probe.Check(Local with { Kind = kind, Name = "cluster" });
 
         Assert.False(result.Ok);
-        Assert.Contains("cluster", result.Reason);
+        Assert.Contains("need a Docker host", result.Reason);
+        Assert.Contains("cluster", result.Detail);
         Assert.Empty(host.Runs);
     }
 
@@ -184,7 +202,8 @@ public class ExternalAppProbeTests
         var result = new ExternalAppProbe((_, _, _) => throw new InvalidOperationException("no key")).Check(Local);
 
         Assert.False(result.Ok);
-        Assert.Contains("no key", result.Reason);
+        Assert.Contains("could not be checked", result.Reason);
+        Assert.Contains("no key", result.Detail);
     }
 
     [Fact, Trait("Category", "Docker")]

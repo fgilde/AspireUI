@@ -1,5 +1,6 @@
 using AspireUI.Server.Endpoints;
 using AspireUI.Server.Services;
+using AspireUI.Server.Services.ExternalApps;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Scalar.AspNetCore;
 
@@ -18,6 +19,11 @@ builder.Services.AddSingleton(_ => new StackStore(dbPath));
 builder.Services.AddSingleton(_ => new DeploymentStore(dbPath));
 builder.Services.AddSingleton(_ => new SettingsStore(dbPath));
 builder.Services.AddSingleton(_ => new CatalogService());
+// Apps of other applications. One store per process: its lock holds per instance.
+builder.Services.AddSingleton(_ => new ExternalAppStore(dbPath, new SecretStore(dbPath, dataDir)));
+builder.Services.AddSingleton(_ => new TargetService(new TargetStore(dbPath), new SecretStore(dbPath, dataDir),
+    Environment.GetEnvironmentVariable("WORKSPACE_DIR") ?? Path.Combine(dataDir, "workspace")));
+builder.Services.AddSingleton(sp => new ExternalAppProbe(sp.GetRequiredService<TargetService>()));
 // The agent tools check the caller's permissions, which means they need the request.
 builder.Services.AddHttpContextAccessor();
 // The agent tools are a service in their own right: the MCP transport resolves them, and so does the
@@ -97,6 +103,7 @@ app.MapPtyEndpoints();
 app.MapOidcEndpoints();
 app.MapChatEndpoints();
 app.MapStackEndpoints();
+app.MapExternalAppEndpoints();
 app.MapMethods("/api/{**rest}", new[] { "GET", "HEAD", "POST", "PUT", "DELETE", "PATCH" }, () => Results.NotFound());
 app.MapFallbackToFile("index.html", new StaticFileOptions { OnPrepareResponse = cacheHeaders });
 
