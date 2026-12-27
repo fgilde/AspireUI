@@ -1,0 +1,31 @@
+namespace AspireUI.Server.Models;
+
+// Apps that another application builds and runs through its own token. They are no stacks: they have
+// their own tables, their own service and their own routes, and no stack route reaches them.
+
+/// <summary>Upper bounds for every app of a token; a deploy may ask for less, never for more.</summary>
+public record ExternalAppLimits(int MaxApps = 20, double Cpus = 0.5, int MemoryMb = 512, int Pids = 128, int DataMb = 1024,
+    int ContextMb = 50, int ImageMb = 1024, int BuildMinutes = 10);
+
+/// <summary><c>PrivateOrigins</c>, e.g. http://192.168.1.5:8080, are set by an administrator only.</summary>
+public record ExternalToken(string Id, string Name, string Prefix, string CreatedAt, string? LastUsed, ExternalAppLimits Limits,
+    IReadOnlyList<string> PrivateOrigins, string? TargetId);
+
+/// <summary><c>Id</c> is ours and random, <c>ExternalId</c> is the caller's. Docker names are made of <c>Id</c> alone.</summary>
+public record ExternalApp(string Id, string TokenId, string ExternalId, string Name, string Owner,
+    IReadOnlyDictionary<string, string> Labels, IReadOnlyList<string> Keep);
+
+/// <summary>State: queued | running | succeeded | failed.</summary>
+public record ExternalBuild(string AppId, string Revision, string State, string Log, string? Image, string? Error,
+    string CreatedAt, string? FinishedAt);
+
+/// <summary>Name: live | preview. State: deploying | running | unhealthy | stopped | failed.</summary>
+public record ExternalEnvironment(string AppId, string Name, string Revision, string State, string? Reason, int HostPort,
+    string GatewayKeyRef, ExternalDeploy Spec, bool Wanted, string? CheckedAt);
+
+/// <summary>
+/// What a caller asks for. <c>Env</c> holds values on the way in; read back from the store it holds
+/// references, see <c>ExternalAppStore.Reveal</c>.
+/// </summary>
+public record ExternalDeploy(string Revision, int Port, string? HealthPath, IReadOnlyList<string> Hosts,
+    IReadOnlyDictionary<string, string> Env, double? Cpus, int? MemoryMb, int? DataMb);

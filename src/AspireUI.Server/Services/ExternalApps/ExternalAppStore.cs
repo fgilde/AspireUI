@@ -1,0 +1,296 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using AspireUI.Server.Models;
+using Microsoft.Data.Sqlite;
+
+namespace AspireUI.Server.Services.ExternalApps;
+
+/// <summary>
+/// Tokens of other applications and the apps, builds and environments they own. Pass the process'
+/// <see cref="SecretStore"/> where there is one: it knows where an older version left its key.
+/// </summary>
+public class ExternalAppStore
+{
+    public const string TokenPrefix = "aspireui_ext_";
+
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private readonly string _connString;
+    private readonly SqliteConnection? _keepAlive;
+    private readonly SecretStore _secrets;
+    private readonly Lock _environments = new();
+
+    public ExternalAppStore(string dbPath = "aspireui.db", SecretStore? secrets = null)
+    {
+        _connString = dbPath == ":memory:"
+            ? $"Data Source=ExternalAppStore-{Guid.NewGuid():n};Mode=Memory;Cache=Shared"
+            : $"Data Source={dbPath}";
+        if (dbPath == ":memory:") { _keepAlive = new SqliteConnection(_connString); _keepAlive.Open(); }
+        _secrets = secrets ?? new SecretStore(dbPath);
+        Execute("""
+            CREATE TABLE IF NOT EXISTS external_tokens (id TEXT PRIMARY KEY, name TEXT NOT NULL, prefix TEXT NOT NULL,
+                hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, last_used TEXT, limits TEXT NOT NULL,
+                private_origins TEXT NOT NULL, target_id TEXT, revoked_at TEXT);
+            CREATE TABLE IF NOT EXISTS external_apps (id TEXT PRIMARY KEY, token_id TEXT NOT NULL, external_id TEXT NOT NULL,
+                name TEXT NOT NULL, owner TEXT NOT NULL, labels TEXT NOT NULL, keep TEXT NOT NULL, UNIQUE (token_id, external_id));
+            CREATE TABLE IF NOT EXISTS external_builds (app_id TEXT NOT NULL, revision TEXT NOT NULL, state TEXT NOT NULL,
+                log TEXT NOT NULL, image TEXT, error TEXT, created_at TEXT NOT NULL, finished_at TEXT, PRIMARY KEY (app_id, revision));
+            CREATE TABLE IF NOT EXISTS external_environments (app_id TEXT NOT NULL, name TEXT NOT NULL, revision TEXT NOT NULL,
+                state TEXT NOT NULL, reason TEXT, host_port INTEGER NOT NULL, gateway_key_ref TEXT NOT NULL, spec TEXT NOT NULL,
+                wanted INTEGER NOT NULL, checked_at TEXT, PRIMARY KEY (app_id, name));
+            """);
+    }
+
+    // ---- names. \z and not $, which would let a trailing line break through.
+
+    public static bool IsExternalId(string? value) => value is not null && Regex.IsMatch(value, @"\A[a-z0-9-]{1,64}\z");
+    public static bool IsRevision(string? value) => value is not null && Regex.IsMatch(value, @"\A[0-9a-f]{64}\z");
+    public static bool IsEnvironment(string? value) => value is "live" or "preview";
+    private static bool IsAppId(string? value) => value is not null && Regex.IsMatch(value, @"\A[0-9a-f]{32}\z");
+
+    public static string NewAppId() => Guid.NewGuid().ToString("n");
+
+    /// <summary>The compose project of an environment, made of our own id and never of a value from a caller.</summary>
+    public static string DockerName(string appId, string environment)
+    {
+        Require(IsAppId(appId), "app id");
+        Require(IsEnvironment(environment), "environment");
+        return $"ax{appId[..12]}-{environment}";
+    }
+
+    // The message names the field and not the value: it ends up in answers and logs.
+    private static void Require(bool ok, string field)
+    {
+        if (!ok) throw new ArgumentException($"The {field} is not valid.");
+    }
+
+    // ---- tokens
+
+    /// <summary><paramref name="value"/> is for seeding only; otherwise the secret is made here and shown once.</summary>
+    public (ExternalToken Token, string Secret) CreateToken(string name, ExternalAppLimits limits,
+        IReadOnlyList<string> privateOrigins, string? targetId, string? value = null)
+    {
+        Require(!string.IsNullOrWhiteSpace(name), "name");
+        RequireLimits(limits);
+        var secret = string.IsNullOrWhiteSpace(value)
+            ? TokenPrefix + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32))
+            : value.Trim();
+        // A seeded value may be short and carry no prefix of ours: never show more than a third of it.
+        var shown = secret[..Math.Min(TokenPrefix.Length + 8, secret.Length / 3)];
+        var token = new ExternalToken("ext" + Guid.NewGuid().ToString("n")[..10], name.Trim(), shown, Now(), null,
+            limits, privateOrigins, targetId);
+        Execute("INSERT INTO external_tokens (id,name,prefix,hash,created_at,limits,private_origins,target_id) VALUES ($i,$n,$p,$h,$c,$l,$o,$t)",
+            ("$i", token.Id), ("$n", token.Name), ("$p", token.Prefix), ("$h", Hash(secret)), ("$c", token.CreatedAt),
+            ("$l", ToJson(limits)), ("$o", ToJson(privateOrigins)), ("$t", targetId));
+        return (token, secret);
+    }
+
+    public ExternalToken? Resolve(string secret)
+    {
+        if (string.IsNullOrEmpty(secret)) return null;
+        var token = Query($"SELECT {TokenColumns} FROM external_tokens WHERE hash=$h AND revoked_at IS NULL", ReadToken,
+            ("$h", Hash(secret))).FirstOrDefault();
+        // Every request an app gets passes here, so the time is good to the minute and not a write each.
+        if (token is not null && (token.LastUsed is null
+                || string.CompareOrdinal(token.LastUsed, DateTime.UtcNow.AddMinutes(-1).ToString("O")) < 0))
+            Execute("UPDATE external_tokens SET last_used=$t WHERE id=$i", ("$t", Now()), ("$i", token.Id));
+        return token;
+    }
+
+    public IReadOnlyList<ExternalToken> ListTokens() =>
+        Query($"SELECT {TokenColumns} FROM external_tokens WHERE revoked_at IS NULL ORDER BY created_at DESC", ReadToken);
+
+    /// <summary>Changes name, limits, private origins and target; the secret stays.</summary>
+    public bool SaveToken(ExternalToken token)
+    {
+        Require(!string.IsNullOrWhiteSpace(token.Name), "name");
+        RequireLimits(token.Limits);
+        return Execute("UPDATE external_tokens SET name=$n, limits=$l, private_origins=$o, target_id=$t WHERE id=$i AND revoked_at IS NULL",
+            ("$i", token.Id), ("$n", token.Name), ("$l", ToJson(token.Limits)), ("$o", ToJson(token.PrivateOrigins)),
+            ("$t", token.TargetId)) > 0;
+    }
+
+    /// <summary>Revokes a token. Its row stays, because its apps go on running and belong to it.</summary>
+    public bool DeleteToken(string id) =>
+        Execute("UPDATE external_tokens SET revoked_at=$t WHERE id=$i AND revoked_at IS NULL", ("$t", Now()), ("$i", id)) > 0;
+
+    // Zero or less means "no limit" to docker, which is the opposite of what someone typing 0 wants here.
+    private static void RequireLimits(ExternalAppLimits l) => Require(
+        l.MaxApps >= 0 && double.IsFinite(l.Cpus) && l.Cpus > 0
+        && new[] { l.MemoryMb, l.Pids, l.DataMb, l.ContextMb, l.ImageMb, l.BuildMinutes }.All(v => v > 0), "limit");
+
+    // ---- apps
+
+    /// <summary>The app a caller means: its own one, or none.</summary>
+    public ExternalApp? Find(string tokenId, string externalId) =>
+        Query($"SELECT {AppColumns} FROM external_apps WHERE token_id=$t AND external_id=$e", ReadApp,
+            ("$t", tokenId), ("$e", externalId)).FirstOrDefault();
+
+    public IReadOnlyList<ExternalApp> ListApps(string tokenId) =>
+        Query($"SELECT {AppColumns} FROM external_apps WHERE token_id=$t ORDER BY name", ReadApp, ("$t", tokenId));
+
+    /// <summary>The apps of all tokens: for the administrator and the server's own upkeep, never for a caller.</summary>
+    public IReadOnlyList<ExternalApp> ListAllApps() =>
+        Query($"SELECT {AppColumns} FROM external_apps ORDER BY name", ReadApp);
+
+    /// <summary>Creates or changes an app. Its token and the caller's id for it never change.</summary>
+    public void SaveApp(ExternalApp app)
+    {
+        Require(IsAppId(app.Id), "app id");
+        Require(IsExternalId(app.ExternalId), "external id");
+        Require(app.Keep.All(IsRevision), "revision to keep");
+        var saved = Execute("""
+            INSERT INTO external_apps (id,token_id,external_id,name,owner,labels,keep) VALUES ($i,$t,$e,$n,$o,$l,$k)
+            ON CONFLICT (id) DO UPDATE SET name=$n, owner=$o, labels=$l, keep=$k WHERE token_id=$t AND external_id=$e
+            """, ("$i", app.Id), ("$t", app.TokenId), ("$e", app.ExternalId), ("$n", app.Name), ("$o", app.Owner),
+            ("$l", ToJson(app.Labels)), ("$k", ToJson(app.Keep)));
+        if (saved == 0) throw new InvalidOperationException("The app belongs to another token or has another external id.");
+    }
+
+    public void DeleteApp(string id)
+    {
+        foreach (var environment in ListEnvironments(id)) DeleteEnvironment(id, environment.Name);
+        Execute("DELETE FROM external_builds WHERE app_id=$i; DELETE FROM external_apps WHERE id=$i", ("$i", id));
+    }
+
+    // ---- builds
+
+    public ExternalBuild? GetBuild(string appId, string revision) =>
+        Query($"SELECT {BuildColumns} FROM external_builds WHERE app_id=$a AND revision=$r", ReadBuild,
+            ("$a", appId), ("$r", revision)).FirstOrDefault();
+
+    public IReadOnlyList<ExternalBuild> ListBuilds(string appId) =>
+        Query($"SELECT {BuildColumns} FROM external_builds WHERE app_id=$a ORDER BY created_at DESC", ReadBuild, ("$a", appId));
+
+    public void SaveBuild(ExternalBuild build)
+    {
+        Require(IsAppId(build.AppId), "app id");
+        Require(IsRevision(build.Revision), "revision");
+        Execute($"INSERT OR REPLACE INTO external_builds ({BuildColumns}) VALUES ($a,$r,$s,$l,$i,$e,$c,$f)",
+            ("$a", build.AppId), ("$r", build.Revision), ("$s", build.State), ("$l", build.Log), ("$i", build.Image),
+            ("$e", build.Error), ("$c", build.CreatedAt), ("$f", build.FinishedAt));
+    }
+
+    public void DeleteBuild(string appId, string revision) =>
+        Execute("DELETE FROM external_builds WHERE app_id=$a AND revision=$r", ("$a", appId), ("$r", revision));
+
+    // ---- environments
+
+    public ExternalEnvironment? GetEnvironment(string appId, string name) =>
+        Query($"SELECT {EnvironmentColumns} FROM external_environments WHERE app_id=$a AND name=$n", ReadEnvironment,
+            ("$a", appId), ("$n", name)).FirstOrDefault();
+
+    public IReadOnlyList<ExternalEnvironment> ListEnvironments(string appId) =>
+        Query($"SELECT {EnvironmentColumns} FROM external_environments WHERE app_id=$a ORDER BY name", ReadEnvironment, ("$a", appId));
+
+    /// <summary>
+    /// Keeps the values of <c>Spec.Env</c> as secrets and writes their references into the row; returns
+    /// what the row holds. A reference that is in the row for the same name already stays as it is, so
+    /// an environment that was read can be saved again. To change only the state use
+    /// <see cref="SetState"/>: a copy read before another deploy holds references that are gone.
+    /// </summary>
+    public ExternalEnvironment SaveEnvironment(ExternalEnvironment environment)
+    {
+        Require(IsAppId(environment.AppId), "app id");
+        Require(IsEnvironment(environment.Name), "environment");
+        Require(IsRevision(environment.Revision) && IsRevision(environment.Spec.Revision), "revision");
+        lock (_environments)
+        {
+            var before = GetEnvironment(environment.AppId, environment.Name);
+            var known = before?.Spec.Env ?? new Dictionary<string, string>();
+            var env = environment.Spec.Env.ToDictionary(e => e.Key,
+                e => known.TryGetValue(e.Key, out var reference) && reference == e.Value ? reference : Keep(e.Value, "external app environment"));
+            var saved = environment with { Spec = environment.Spec with { Env = env } };
+            Execute($"INSERT OR REPLACE INTO external_environments ({EnvironmentColumns}) VALUES ($a,$n,$r,$s,$w,$p,$g,$d,$y,$c)",
+                ("$a", saved.AppId), ("$n", saved.Name), ("$r", saved.Revision), ("$s", saved.State), ("$w", saved.Reason),
+                ("$p", saved.HostPort), ("$g", saved.GatewayKeyRef), ("$d", ToJson(saved.Spec)), ("$y", saved.Wanted ? 1 : 0),
+                ("$c", saved.CheckedAt));
+            if (before is not null) Forget(References(before).Except(References(saved)));
+            return saved;
+        }
+    }
+
+    public void SetState(string appId, string name, string state, string? reason, string? checkedAt) =>
+        Execute("UPDATE external_environments SET state=$s, reason=$w, checked_at=$c WHERE app_id=$a AND name=$n",
+            ("$a", appId), ("$n", name), ("$s", state), ("$w", reason), ("$c", checkedAt));
+
+    public void DeleteEnvironment(string appId, string name)
+    {
+        lock (_environments)
+        {
+            var before = GetEnvironment(appId, name);
+            Execute("DELETE FROM external_environments WHERE app_id=$a AND name=$n", ("$a", appId), ("$n", name));
+            if (before is not null) Forget(References(before));
+        }
+    }
+
+    // ---- secrets
+
+    // SecretStore takes "env:NAME", "file:PATH" and "sec:ID" for references and would read them for whoever
+    // sent them: a caller could ask for this server's own key. With a mark in front every value is only a value.
+    private const string ValueMark = "value:";
+
+    /// <summary>Encrypts a value and returns its reference, for <c>GatewayKeyRef</c>.</summary>
+    public string Keep(string value, string label) => _secrets.Put(ValueMark + value, label)!;
+
+    /// <summary>The value behind a reference this store made; null for anything else.</summary>
+    public string? Reveal(string reference) =>
+        reference.StartsWith("sec:", StringComparison.Ordinal)
+        && _secrets.Resolve(reference) is { } value && value.StartsWith(ValueMark, StringComparison.Ordinal)
+            ? value[ValueMark.Length..] : null;
+
+    private static IEnumerable<string> References(ExternalEnvironment e) => e.Spec.Env.Values.Append(e.GatewayKeyRef);
+
+    private void Forget(IEnumerable<string> references)
+    {
+        foreach (var reference in references) _secrets.Delete(reference);
+    }
+
+    // ---- sqlite
+
+    private const string TokenColumns = "id,name,prefix,created_at,last_used,limits,private_origins,target_id";
+    private const string AppColumns = "id,token_id,external_id,name,owner,labels,keep";
+    private const string BuildColumns = "app_id,revision,state,log,image,error,created_at,finished_at";
+    private const string EnvironmentColumns = "app_id,name,revision,state,reason,host_port,gateway_key_ref,spec,wanted,checked_at";
+
+    private static ExternalToken ReadToken(SqliteDataReader r) => new(r.GetString(0), r.GetString(1), r.GetString(2),
+        r.GetString(3), Text(r, 4), FromJson<ExternalAppLimits>(r.GetString(5)), FromJson<List<string>>(r.GetString(6)), Text(r, 7));
+
+    private static ExternalApp ReadApp(SqliteDataReader r) => new(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3),
+        r.GetString(4), FromJson<Dictionary<string, string>>(r.GetString(5)), FromJson<List<string>>(r.GetString(6)));
+
+    private static ExternalBuild ReadBuild(SqliteDataReader r) => new(r.GetString(0), r.GetString(1), r.GetString(2),
+        r.GetString(3), Text(r, 4), Text(r, 5), r.GetString(6), Text(r, 7));
+
+    private static ExternalEnvironment ReadEnvironment(SqliteDataReader r) => new(r.GetString(0), r.GetString(1), r.GetString(2),
+        r.GetString(3), Text(r, 4), r.GetInt32(5), r.GetString(6), FromJson<ExternalDeploy>(r.GetString(7)), r.GetInt32(8) != 0, Text(r, 9));
+
+    private static string? Text(SqliteDataReader r, int column) => r.IsDBNull(column) ? null : r.GetString(column);
+    private static string ToJson<T>(T value) => JsonSerializer.Serialize(value, Json);
+    private static T FromJson<T>(string text) => JsonSerializer.Deserialize<T>(text, Json)!;
+    private static string Now() => DateTime.UtcNow.ToString("O");
+    private static string Hash(string secret) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(secret)));
+
+    private T With<T>(string sql, (string Name, object? Value)[] parameters, Func<SqliteCommand, T> run)
+    {
+        using var own = _keepAlive is null ? new SqliteConnection(_connString) : null;
+        own?.Open();
+        using var cmd = (own ?? _keepAlive!).CreateCommand();
+        cmd.CommandText = sql;
+        foreach (var (name, value) in parameters) cmd.Parameters.AddWithValue(name, value ?? DBNull.Value);
+        return run(cmd);
+    }
+
+    private int Execute(string sql, params (string Name, object? Value)[] parameters) =>
+        With(sql, parameters, cmd => cmd.ExecuteNonQuery());
+
+    private List<T> Query<T>(string sql, Func<SqliteDataReader, T> read, params (string Name, object? Value)[] parameters) =>
+        With(sql, parameters, cmd =>
+        {
+            var rows = new List<T>();
+            using var r = cmd.ExecuteReader();
+            while (r.Read()) rows.Add(read(r));
+            return rows;
+        });
+}

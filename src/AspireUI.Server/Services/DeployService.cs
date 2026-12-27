@@ -209,7 +209,7 @@ public class DeployService
         return Collect(psi, timeoutMs, includeStdErrOnSuccess: true);
     }
 
-    private DeployResult RunArgv(int timeoutMs, params string[] argv)
+    internal DeployResult RunArgv(int timeoutMs, params string[] argv)
     {
         var psi = Psi(null, argv);
         return Collect(psi, timeoutMs, includeStdErrOnSuccess: false);
