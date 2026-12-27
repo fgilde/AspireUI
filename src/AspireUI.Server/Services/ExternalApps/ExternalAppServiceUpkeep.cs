@@ -1,3 +1,4 @@
+using System.Globalization;
 using AspireUI.Server.Models;
 
 namespace AspireUI.Server.Services.ExternalApps;
@@ -39,11 +40,17 @@ public partial class ExternalAppService
 
     /// <summary>
     /// Starts what is still wanted; done when it runs or has failed. Null when it was not started, because it is not
-    /// wanted any more or something else is being done with it.
+    /// wanted any more, something else is being done with it, or it runs by now.
     /// </summary>
-    internal Task? StartAgain(ExternalApp app, string environment)
+    /// <param name="looked">When the look was that did not see it run. One that answered after it is left alone.</param>
+    /// <param name="stopped">Asks the Docker host once more, right before the start.</param>
+    public Task? StartAgain(ExternalApp app, string environment, DateTimeOffset looked, Func<ExternalEnvironment, bool> stopped)
     {
-        try { return Start(app, environment, onlyIfWanted: true); }
+        try
+        {
+            return Start(app, environment, row => !(row.State == "running"
+                && DateTimeOffset.TryParse(row.CheckedAt, CultureInfo.InvariantCulture, out var answered) && answered > looked) && stopped(row));
+        }
         catch (ExternalAppRefused e) when (e.Status is StatusCodes.Status409Conflict or StatusCodes.Status404NotFound) { return null; }
     }
 

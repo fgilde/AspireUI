@@ -146,19 +146,21 @@ public partial class ExternalAppService
         catch { End(app, environment, work); throw; }
     }
 
-    public void Start(ExternalApp app, string environment) => Start(app, environment, onlyIfWanted: false);
+    public void Start(ExternalApp app, string environment) => Start(app, environment, may: null);
 
-    // Done when it has come up or failed; null when it was not started.
-    private Task? Start(ExternalApp app, string environment, bool onlyIfWanted)
+    // Done when it has come up or failed; null when it was not started. With "may" only what is wanted, and only if that
+    // says so of the row, asked when nobody else can do anything with the environment any more.
+    private Task? Start(ExternalApp app, string environment, Func<ExternalEnvironment, bool>? may)
     {
         var target = TargetOf(app) ?? throw NotReady("The Docker host of this token does not exist.");
         var work = Begin(app, environment, canBeEnded: true);
         try
         {
             var row = _store.GetEnvironment(app.Id, environment) ?? throw Missing();
-            if (onlyIfWanted && row is { Wanted: false } or { OverMb: not null }) { End(app, environment, work); return null; }
+            if (may is not null && row is { Wanted: false } or { OverMb: not null }) { End(app, environment, work); return null; }
             if (row.OverMb is { } over) throw OverLimit(over);
             RequireImage(app, row.Spec.Revision);
+            if (may?.Invoke(row) == false) { End(app, environment, work); return null; }
             row = _store.SaveEnvironment(row with { Wanted = true, State = "deploying", Reason = null });
             InBackground(target, app, environment, work, () => Bring(target, app, row, null, work.Stop.Token));
             return work.Done.Task;

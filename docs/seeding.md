@@ -235,9 +235,10 @@ Docker host of its own.
 ##### After a restart of AspireUI
 
 Apps go on while AspireUI is restarted. Afterwards it starts what was running or was meant to and does not run any more, one
-app after the other on each Docker host, and not before that host has said what runs there. A start that fails is tried
-again after 1, 2, 4 minutes and so on, up to once an hour. The same holds for a deploy that the restart cut off, if nothing
-of its environment runs. What was stopped, by hand or for its data, is not started.
+app after the other on each Docker host. Right before each start it asks that host whether the app still does not run; without
+an answer it does not start it. A start that fails is tried again after 1, 2, 4 minutes and so on, up to once an hour. The
+same holds for a deploy that the restart cut off, if nothing of its environment runs. What was stopped, by hand or for its
+data, is not started.
 
 It also removes the containers and networks a removal left behind, ten minutes after the removal. It does so only for
 environments it removed itself and has in its records as removed, and never with their data. Containers of external apps it

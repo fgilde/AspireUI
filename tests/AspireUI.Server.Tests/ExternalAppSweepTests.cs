@@ -29,7 +29,20 @@ public class ExternalAppSweepTests
     private static string Both(ExternalApp app, string environment = "live", string state = "running", string status = "Up 5 minutes", string created = "2026-01-01 10:00:00 +0100 CET") =>
         string.Join('\n', new[] { "app", "gateway" }.Select(s => Line($"{Project(app, environment)}-{s}-1", Project(app, environment), s, state, status, app.Id, created)));
 
-    private static void Ps(Bench bench, params string[] lines) => bench.Answers["ps "] = new(true, string.Join('\n', lines));
+    private const string LookLine = "ps --all --no-trunc --filter label=aspireui.external --format", OneLine = "ps --all --no-trunc --filter label=aspireui.external=";
+    private static void Ps(Bench bench, params string[] lines)
+    {
+        foreach (var one in new[] { LookLine, OneLine }) bench.Answers.TryRemove(one, out _);
+        bench.Answers["ps "] = new(true, string.Join('\n', lines));
+    }
+    /// <summary>What a look at the host says, and what the question for one project says right before a start.</summary>
+    private static void PsThen(Bench bench, string look, DeployResult before)
+    {
+        bench.Answers.TryRemove("ps ", out _);
+        bench.Answers[LookLine] = new(true, look);
+        bench.Answers[OneLine] = before;
+    }
+
     private static void Size(Bench bench, ExternalApp app, DeployResult result, string environment = "live") =>
         bench.Answers[$"run --rm --name {Project(app, environment)}-size"] = result;
 
@@ -501,6 +514,154 @@ public class ExternalAppSweepTests
         await sweep.StartAgain();
         Assert.Empty(bench.Up);
         Assert.True(Row(bench, app).Wanted);
+    }
+
+    // An application that sees its app stopped starts it, and that may be while the sweep waits for the probe.
+    [Fact]
+    public async Task An_app_somebody_started_during_the_probe_is_not_made_again()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        Saved(bench, app);
+        PsThen(bench, "", new(true, ""));   // so that the row alone has to tell
+        var sweep = new ExternalAppSweep(bench.Store, bench.Service, _ => Bench.Target, bench.Docker, async _ =>
+        {
+            bench.Service.Start(app, "live");
+            await bench.Settled(app);
+            return new(true, null);
+        }, "axtest-probe-", log: bench.Log.Enqueue);
+        await sweep.Look();
+        await sweep.StartAgain();
+
+        Assert.Single(bench.Up);   // the caller's own
+        Assert.Equal(("running", true), Row(bench, app) is var row ? (row.State, row.Wanted) : default);
+    }
+
+    [Fact]
+    public async Task An_app_somebody_started_while_another_one_was_started_is_not_made_again()
+    {
+        using var bench = new Bench();
+        var (first, second) = (bench.App("one"), bench.App("two"));
+        Saved(bench, first);
+        Saved(bench, second);
+        Ps(bench);
+        bench.Before = (argv, _) =>
+        {
+            if (!argv.Contains("up") || !argv.Contains(Project(first))) return;
+            PsThen(bench, "", new(true, Both(second)));
+            bench.Service.Start(second, "live");
+            bench.Settled(second).GetAwaiter().GetResult();
+        };
+        var sweep = Sweep(bench);
+        await sweep.Look();
+        await sweep.StartAgain();
+
+        Assert.Equal(2, bench.Up.Count);
+        Assert.Equal(["running", "running"], new[] { first, second }.Select(a => Row(bench, a).State));
+    }
+
+    // Started past this server: nothing in the row tells, only docker does.
+    [Fact]
+    public async Task An_app_that_runs_by_now_is_not_made_again_and_its_state_says_so()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        Saved(bench, app);
+        PsThen(bench, "", new(true, Both(app)));
+        var busy = 0;
+        bench.Before = (argv, _) =>
+        {
+            if (!argv.Contains("label=aspireui.external=" + app.Id)) return;
+            // Asked while nobody else can do anything with it.
+            busy = Assert.Throws<ExternalAppRefused>(() => bench.Service.Start(app, "live")).Status;
+        };
+        var sweep = Sweep(bench);
+        await sweep.Look();
+        Assert.Equal("stopped", Row(bench, app).State);
+        await sweep.StartAgain();
+
+        Assert.StartsWith($"ps --all --no-trunc --filter label=aspireui.external={app.Id} --filter label=com.docker.compose.project={Project(app)} --format ", bench.Lines.Last());
+        Assert.Equal(409, busy);
+        Assert.Empty(bench.Up);
+        Assert.Equal(("running", null), Row(bench, app) is var row ? (row.State, row.Reason) : default);
+        Assert.NotEqual("then", Row(bench, app).CheckedAt);
+        // And that was it: what ends later was ended by somebody.
+        Ps(bench);
+        await sweep.Look();
+        await sweep.StartAgain();
+        Assert.Empty(bench.Up);
+    }
+
+    [Theory]
+    [MemberData(nameof(NoAnswer))]
+    public async Task Without_an_answer_right_before_it_nothing_is_started(bool ok, string says)
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        Saved(bench, app);
+        PsThen(bench, "", new(ok, says));
+        var clock = new Clock();
+        var sweep = Sweep(bench, clock);
+        int Asked() => bench.Lines.Count(l => l.Contains("label=aspireui.external=" + app.Id));
+        async Task Turn(double minutes) { clock.Now += TimeSpan.FromMinutes(minutes); await sweep.Look(); await sweep.StartAgain(); }
+
+        await Turn(0);
+        var before = Row(bench, app);
+        // After the same pauses as a start that failed.
+        foreach (var (minutes, asked) in new[] { (0.5, 1), (0.6, 2), (1.5, 2), (0.6, 3) })
+        {
+            await Turn(minutes);
+            Assert.Equal(asked, Asked());
+        }
+
+        Assert.Empty(bench.Up);
+        Assert.Equal(("stopped", true, "then"), (before.State, before.Wanted, before.CheckedAt));
+        Assert.Equal((before.State, before.Reason, before.Wanted, before.CheckedAt), Row(bench, app) is var row ? (row.State, row.Reason, row.Wanted, row.CheckedAt) : default);
+
+        Ps(bench);
+        await Turn(61);
+        Assert.Single(bench.Up);
+    }
+
+    [Fact]
+    public async Task A_later_try_does_not_make_an_app_again_that_came_up_meanwhile()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        Saved(bench, app);
+        Ps(bench);
+        bench.Answers["compose up"] = new(false, "no");
+        var clock = new Clock();
+        var sweep = Sweep(bench, clock);
+        int Tries() => bench.Lines.Count(l => l.Contains(" up "));
+        for (var i = 1; i < 3; i++, clock.Now += TimeSpan.FromMinutes(61))
+        {
+            await sweep.Look();
+            await sweep.StartAgain();
+            Assert.Equal(i, Tries());
+        }
+
+        PsThen(bench, "", new(true, Both(app)));
+        await sweep.Look();
+        await sweep.StartAgain();
+        Assert.Equal(2, Tries());
+    }
+
+    // The second guard, in the service itself, whatever the one who asks believes.
+    [Fact]
+    public async Task What_answered_after_the_look_is_not_started_again()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        var look = DateTimeOffset.UtcNow.AddMinutes(-1);
+        await bench.Deployed(app, 'a');
+        Task? Again(DateTimeOffset looked) => bench.Service.StartAgain(app, "live", looked, _ => true);
+        await Task.Delay(200);   // the deploy lets go
+        Assert.Null(Again(look));
+        Assert.Single(bench.Up);
+
+        await Again(DateTimeOffset.UtcNow.AddMinutes(1))!;
+        Assert.Equal(2, bench.Up.Count);
     }
 
     // Who asked for a removal does not want it back because the host failed half way.
