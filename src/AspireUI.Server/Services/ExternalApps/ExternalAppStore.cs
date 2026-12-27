@@ -27,7 +27,7 @@ public class ExternalAppStore
         Execute("""
             CREATE TABLE IF NOT EXISTS external_tokens (id TEXT PRIMARY KEY, name TEXT NOT NULL, prefix TEXT NOT NULL,
                 hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, last_used TEXT, limits TEXT NOT NULL,
-                private_origins TEXT NOT NULL, target_id TEXT, revoked_at TEXT);
+                private_origins TEXT NOT NULL, target_id TEXT, revoked_at TEXT, seeded INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS external_apps (id TEXT PRIMARY KEY, token_id TEXT NOT NULL, external_id TEXT NOT NULL,
                 name TEXT NOT NULL, owner TEXT NOT NULL, labels TEXT NOT NULL, keep TEXT NOT NULL, UNIQUE (token_id, external_id));
             CREATE TABLE IF NOT EXISTS external_builds (app_id TEXT NOT NULL, revision TEXT NOT NULL, state TEXT NOT NULL,
@@ -86,21 +86,25 @@ public class ExternalAppStore
 
     /// <summary>
     /// A token whose value the caller of this server knows already. One that has this value stays as it is,
-    /// also when an administrator revoked it. Another value goes to the token of the same name, which is
-    /// valid again and keeps its apps, limits, origins and target.
+    /// also when an administrator revoked it. Another value goes to the token the seed made under this name,
+    /// which is valid again and keeps its apps, limits, origins and target. False: an administrator's token
+    /// has the name. It is not the seed's to change, and nothing is made.
     /// </summary>
-    public void SeedToken(string name, string value, ExternalAppLimits limits, IReadOnlyList<string> privateOrigins, string? targetId)
+    public bool SeedToken(string name, string value, ExternalAppLimits limits, IReadOnlyList<string> privateOrigins, string? targetId)
     {
         Require(!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(value), "name or token");
         lock (_writes)
         {
-            if (Query("SELECT 1 FROM external_tokens WHERE hash=$h", r => r.GetInt32(0), ("$h", Hash(value.Trim()))).Count > 0) return;
+            if (Query("SELECT 1 FROM external_tokens WHERE hash=$h", r => r.GetInt32(0), ("$h", Hash(value.Trim()))).Count > 0) return true;
             RequireSecret(value.Trim());
             var renewed = Execute("""
                 UPDATE external_tokens SET hash=$h, prefix=$p, revoked_at=NULL WHERE id = (SELECT id FROM external_tokens
-                    WHERE name=$n COLLATE NOCASE ORDER BY revoked_at IS NOT NULL, created_at DESC LIMIT 1)
+                    WHERE seeded=1 AND name=$n COLLATE NOCASE ORDER BY revoked_at IS NOT NULL, created_at DESC LIMIT 1)
                 """, ("$h", Hash(value.Trim())), ("$p", Shown(value.Trim())), ("$n", name.Trim()));
-            if (renewed == 0) CreateToken(name, limits, privateOrigins, targetId, value);
+            if (renewed > 0) return true;
+            if (ListTokens().Any(t => string.Equals(t.Name, name.Trim(), StringComparison.OrdinalIgnoreCase))) return false;
+            var made = CreateToken(name, limits, privateOrigins, targetId, value).Token;
+            return Execute("UPDATE external_tokens SET seeded=1 WHERE id=$i", ("$i", made.Id)) > 0;
         }
     }
 
@@ -177,15 +181,15 @@ public class ExternalAppStore
     }
 
     /// <summary>
-    /// Creates the app a caller means or changes the one it has, whose id then stays. Null when it would be
-    /// one more than <paramref name="maxApps"/>. Counted and written under one lock.
+    /// Changes the app a caller has, whose id stays, or creates it. Null when there is none and it would be
+    /// one more than <paramref name="maxApps"/>; without a number none is created. Counted and written under one lock.
     /// </summary>
-    public ExternalApp? PutApp(ExternalApp app, int maxApps)
+    public ExternalApp? PutApp(ExternalApp app, int? maxApps)
     {
         lock (_writes)
         {
             var known = Find(app.TokenId, app.ExternalId);
-            if (known is null && ListApps(app.TokenId).Count >= maxApps) return null;
+            if (known is null && (maxApps is null || ListApps(app.TokenId).Count >= maxApps)) return null;
             var saved = app with { Id = known?.Id ?? app.Id };
             SaveApp(saved);
             return saved;

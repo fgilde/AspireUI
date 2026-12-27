@@ -1,19 +1,22 @@
-using System.Collections.Concurrent;
 using System.Net;
 using System.Text.RegularExpressions;
 using AspireUI.Server.Models;
 
 namespace AspireUI.Server.Services.ExternalApps;
 
-/// <summary><c>Reason</c> is for the caller too. <c>Detail</c> is what docker said, which may name hosts and addresses: for this server's log only.</summary>
-public record ExternalProbeResult(bool Ok, string? Reason, string? Detail = null);
+/// <summary>
+/// <c>Reason</c> is for the caller too. <c>Detail</c> is what docker said, which may name hosts and addresses:
+/// for this server's log only. <c>Verdict</c>: the host was asked and answered wrongly; any other no may be an outage.
+/// </summary>
+public record ExternalProbeResult(bool Ok, string? Reason, string? Detail = null, bool Verdict = false);
 
 /// <summary>
 /// Whether a Docker host can hold external apps in their sandbox. It is tried and not read off a version:
 /// an engine that does not know an option of a network ignores it, and the app would run with a way to
 /// the host. Whatever cannot be shown to work is a no.
 /// </summary>
-public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> docker, string namePrefix = ExternalAppProbe.NamePrefix)
+public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> docker, string namePrefix = ExternalAppProbe.NamePrefix,
+    TimeProvider? time = null, Action<string>? log = null)
 {
     public const string NamePrefix = "aspireui-probe-";
 
@@ -24,28 +27,45 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
     private const string IsolatedNetwork = "com.docker.network.bridge.gateway_mode_ipv4=isolated";
     private const string Alias = "app.probe.example";
 
-    private readonly ConcurrentDictionary<(string Id, string? Changed), Lazy<ExternalProbeResult>> _results = new();
+    private static readonly TimeSpan AskAgain = TimeSpan.FromMinutes(1);
+
+    private readonly TimeProvider _time = time ?? TimeProvider.System;
+    private readonly Action<string> _log = log ?? Console.Error.WriteLine;
+    private readonly Dictionary<string, (string? Changed, DateTimeOffset Asked, Task<ExternalProbeResult> Result)> _results = new();
 
     public ExternalAppProbe(TargetService targets, string namePrefix = NamePrefix)
         : this((target, timeoutMs, argv) => targets.Runner(target).RunArgv(timeoutMs, argv), namePrefix) { }
 
-    /// <summary>Asked once per target and start, however many ask at the same time; again with <paramref name="refresh"/>.</summary>
-    public ExternalProbeResult Check(DeployTarget target, bool refresh = false)
+    /// <summary>
+    /// What a target answers. It is asked in the background, once however many wait for it, and the answer
+    /// stays until the target changes. A no that may be an outage is asked again, at most once a minute.
+    /// </summary>
+    public Task<ExternalProbeResult> Check(DeployTarget target, bool refresh = false)
     {
-        var key = (target.Id, target.UpdatedAt);
-        if (refresh) _results.TryRemove(key, out _);
-        return _results.GetOrAdd(key, _ => new(() =>
+        lock (_results)
         {
-            var result = Probe(target);
-            if (!result.Ok) Console.Error.WriteLine($"external apps: target {target.Id}: {result.Reason} {result.Detail}");
+            if (!refresh && _results.TryGetValue(target.Id, out var known) && known.Changed == target.UpdatedAt
+                && (!known.Result.IsCompleted || known.Result.Result is { Ok: true } or { Verdict: true }
+                    || _time.GetUtcNow() - known.Asked < AskAgain))
+                return known.Result;
+            var result = Task.Factory.StartNew(() => Ask(target), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            _results[target.Id] = (target.UpdatedAt, _time.GetUtcNow(), result);
             return result;
-        })).Value;
+        }
+    }
+
+    /// <summary>Asks now, on this thread, and keeps nothing.</summary>
+    public ExternalProbeResult Ask(DeployTarget target)
+    {
+        var result = Probe(target);
+        if (!result.Ok) _log($"external apps: target {target.Id}: {result.Reason} {result.Detail}");
+        return result;
     }
 
     private ExternalProbeResult Probe(DeployTarget target)
     {
         if (!TargetKind.IsCompose(target.Kind))
-            return No("External apps need a Docker host, and the target of this token is none.",
+            return Wrong("External apps need a Docker host, and the target of this token is none.",
                 $"\"{target.Name}\" is of the kind {target.Kind}. Choose one of the kind local, SSH or Docker over TCP.");
         try { return Probe(argv => docker(target, 120_000, argv)); }
         catch (Exception e) { return No("The Docker host could not be checked.", Line(e.Message)); }
@@ -61,27 +81,31 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
         if (!compose.Ok || !Version.TryParse(found, out var version))
             return No($"Docker Compose is missing. Install the compose plugin {OldestCompose} or newer.");
         if (version < OldestCompose)
-            return No($"Docker Compose {found} is too old. Update the compose plugin to {OldestCompose} or newer.");
+            return Wrong($"Docker Compose {found} is too old. Update the compose plugin to {OldestCompose} or newer.");
         if (!run(["buildx", "version"]).Ok)
             return No("Docker Buildx is missing. Install the buildx plugin.");
 
         var name = namePrefix + Guid.NewGuid().ToString("n")[..12];
-        var runs = engine.Log.Trim();
-        try { return Sandbox(run, name, Regex.IsMatch(runs, @"\A[0-9][0-9A-Za-z.+~-]{0,40}\z") ? runs : "an unknown version"); }
+        var runs = Regex.IsMatch(engine.Log.Trim(), @"\A[0-9][0-9A-Za-z.+~-]{0,40}\z") ? engine.Log.Trim() : "an unknown version";
+        var update = $"External apps need Docker Engine 28 or newer; this host runs {runs}.";
+        var created = false;
+        try
+        {
+            var network = run(["network", "create", "--internal", "--ipv6=false", "--opt", IsolatedNetwork, "--label", Label, name]);
+            created = network.Ok;
+            return created ? Sandbox(run, name, update) : No($"This Docker host cannot create isolated networks. {update}", Line(network.Log));
+        }
         finally
         {
             run(["rm", "--force", name + "-alone", name + "-target", name + "-app", name + "-other"]);
+            // Also after a create that failed: one that timed out may have made it.
             var removed = run(["network", "rm", name]);
-            if (!removed.Ok) Console.Error.WriteLine($"external apps: the network {name} of the probe is left behind: {Line(removed.Log)}");
+            if (created && !removed.Ok) _log($"external apps: the network {name} of the probe is left behind: {Line(removed.Log)}");
         }
     }
 
-    private static ExternalProbeResult Sandbox(Func<string[], DeployResult> run, string network, string engine)
+    private static ExternalProbeResult Sandbox(Func<string[], DeployResult> run, string network, string update)
     {
-        var update = $"External apps need Docker Engine 28 or newer; this host runs {engine}.";
-
-        var created = run(["network", "create", "--internal", "--ipv6=false", "--opt", IsolatedNetwork, "--label", Label, network]);
-        if (!created.Ok) return No($"This Docker host cannot create isolated networks. {update}", Line(created.Log));
         var subnet = run(["network", "inspect", "--format", "{{(index .IPAM.Config 0).Subnet}}", network]);
         if (!subnet.Ok || !IPNetwork.TryParse(subnet.Log.Trim(), out var addresses))
             return No("The addresses of an isolated network could not be read.", Line(subnet.Log));
@@ -108,9 +132,9 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
         var seen = Words(alone);
         if (!alone.Ok || !seen.Contains("done"))
             return No($"A container of the image {HostCapabilities.ProbeImage} did not run in an isolated network.", Line(alone.Log));
-        if (seen.Contains("host")) return No($"A container in an isolated network reaches the Docker host. {update}");
+        if (seen.Contains("host")) return Wrong($"A container in an isolated network reaches the Docker host. {update}");
         if (seen.Contains("route") || seen.Contains("internet"))
-            return No($"A container in an isolated network has a way out of it. {update}");
+            return Wrong($"A container in an isolated network has a way out of it. {update}");
         if (!seen.Contains("asked-host")) return NotAsked(ReachesHost, "arping");
         if (!seen.Contains("asked-route")) return NotAsked(HasWayOut, "ip route");
 
@@ -127,7 +151,7 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
         seen = Words(app);
         if (!app.Ok || !seen.Contains("done")) return No("A container with a link did not run in an isolated network.", Line(app.Log));
         if (!seen.Contains("alias") && seen.Contains("arping")) return NotAsked(HasWayOut, "ping");
-        if (!seen.Contains("alias")) return No($"A container does not reach another one by the name of a link. {update}");
+        if (!seen.Contains("alias")) return Wrong($"A container does not reach another one by the name of a link. {update}");
         if (!seen.Contains("getent")) return NotAsked(NameIsKnown, "getent");
         if (!seen.Contains("arping")) return NotAsked(ReachesHost, "arping");
         if (!seen.Contains("tcp")) return NotAsked(HasWayOut, "nc");
@@ -139,7 +163,7 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
             """.ReplaceLineEndings("\n"));
         seen = Words(other);
         if (!other.Ok || !seen.Contains("done")) return No("A container without a link did not run in an isolated network.", Line(other.Log));
-        if (seen.Contains("alias")) return No($"The name of a link is known to other containers of the network too. {update}");
+        if (seen.Contains("alias")) return Wrong($"The name of a link is known to other containers of the network too. {update}");
         return seen.Contains("asked-name") ? new(true, null) : NotAsked(NameIsKnown, "getent");
     }
 
@@ -161,6 +185,7 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
     private static HashSet<string> Words(DeployResult result) => [.. result.Log.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)];
 
     private static ExternalProbeResult No(string reason, string? detail = null) => new(false, reason, detail);
+    private static ExternalProbeResult Wrong(string reason, string? detail = null) => new(false, reason, detail, Verdict: true);
 
     // The line that says what went wrong: docker first tells that it pulls an image, and may end with a hint.
     private static string Line(string log)

@@ -14,10 +14,33 @@ public static class ExternalAppEndpoints
 {
     public const string TokenHeader = "X-AspireUI-Token";
 
+    private const string Prefix = "/api/external";
     private const int MaxBodyBytes = 64 * 1024;
     private const int MaxText = 200;
     private const int MaxLabels = 32;
     private const int MaxKeep = 100;
+
+    /// <summary>
+    /// Lets nobody without a token near the routes. In the pipeline and not a filter of the group: a filter
+    /// runs after a handler's parameters are bound, and with them the body of a stranger.
+    /// </summary>
+    public static void UseExternalAppToken(this WebApplication app)
+    {
+        var store = app.Services.GetRequiredService<ExternalAppStore>();
+        app.Use(async (ctx, next) =>
+        {
+            if (ctx.Request.Path.StartsWithSegments(Prefix))
+            {
+                if (store.Resolve(ctx.Request.Headers[TokenHeader].ToString()) is not { } token)
+                {
+                    await Error(StatusCodes.Status401Unauthorized, "external.unauthorized", $"Send a valid token in the header {TokenHeader}.").ExecuteAsync(ctx);
+                    return;
+                }
+                ctx.Items[typeof(ExternalToken)] = token;
+            }
+            await next(ctx);
+        });
+    }
 
     public static void MapExternalAppEndpoints(this WebApplication app)
     {
@@ -25,23 +48,17 @@ public static class ExternalAppEndpoints
         var probe = app.Services.GetRequiredService<ExternalAppProbe>();
         var targets = app.Services.GetRequiredService<TargetService>();
 
-        // Anonymous for the schemes of the users only: the filter below lets nobody in without a token.
-        // A filter runs after the parameters are bound, so no handler here may bind the body as one.
-        var api = app.MapGroup("/api/external").AllowAnonymous().AddEndpointFilter(async (call, next) =>
-        {
-            var ctx = call.HttpContext;
-            if (store.Resolve(ctx.Request.Headers[TokenHeader].ToString()) is not { } token)
-                return Error(StatusCodes.Status401Unauthorized, "external.unauthorized", $"Send a valid token in the header {TokenHeader}.");
-            ctx.Items[typeof(ExternalToken)] = token;
-            return await next(call);
-        });
+        // Anonymous for the schemes of the users only: UseExternalAppToken lets nobody in without a token.
+        // A body has a limit of its own on each route, so no handler binds it.
+        var api = app.MapGroup(Prefix).AllowAnonymous();
 
         // An unknown target is a no: TargetService would fall back to this machine.
-        ExternalProbeResult Host(ExternalToken token)
+        async Task<ExternalProbeResult> Host(HttpContext ctx)
         {
-            var target = targets.Resolve(token.TargetId);
-            return token.TargetId is null || target.Id == token.TargetId
-                ? probe.Check(target)
+            var id = Token(ctx).TargetId;
+            var target = targets.Resolve(id);
+            return id is null || target.Id == id
+                ? await probe.Check(target).WaitAsync(ctx.RequestAborted)
                 : new(false, "The Docker host of this token does not exist.");
         }
 
@@ -54,9 +71,9 @@ public static class ExternalAppEndpoints
                 .Select(b => new { b.Revision, b.State, b.Error, b.CreatedAt, b.FinishedAt }),
         };
 
-        api.MapGet("/info", (HttpContext ctx) =>
+        api.MapGet("/info", async (HttpContext ctx) =>
         {
-            var host = Host(Token(ctx));
+            var host = await Host(ctx);
             return Results.Ok(new { limits = Token(ctx).Limits, ready = host.Ok, reason = host.Reason });
         });
 
@@ -72,13 +89,18 @@ public static class ExternalAppEndpoints
             if (Problem(externalId, body) is { } problem)
                 return Error(StatusCodes.Status422UnprocessableEntity, "external.invalid", problem);
 
-            var known = store.Find(token.Id, externalId);
-            var wanted = new ExternalApp(known?.Id ?? ExternalAppStore.NewAppId(), token.Id, externalId, body!.Name!.Trim(),
+            var wanted = new ExternalApp(ExternalAppStore.NewAppId(), token.Id, externalId, body!.Name!.Trim(),
                 body.Owner!.Trim(), body.Labels?.ToDictionary(l => l.Key, l => l.Value!) ?? [], body.Keep?.Select(k => k!).Distinct().ToList() ?? []);
             NameInAudit(ctx, wanted);
-            if (known is null && Host(token) is { Ok: false } host)
-                return Error(StatusCodes.Status503ServiceUnavailable, "external.not_ready", host.Reason!);
-            if (store.PutApp(wanted, token.Limits.MaxApps) is not { } saved)
+            // The store says whether the app is there, in the step that changes it: only then the host is not asked.
+            var saved = store.PutApp(wanted, maxApps: null);
+            if (saved is null)
+            {
+                if (await Host(ctx) is { Ok: false } host)
+                    return Error(StatusCodes.Status503ServiceUnavailable, "external.not_ready", host.Reason!);
+                saved = store.PutApp(wanted, token.Limits.MaxApps);
+            }
+            if (saved is null)
                 return Error(StatusCodes.Status409Conflict, "external.limit", $"This token may have {token.Limits.MaxApps} apps at most.");
             NameInAudit(ctx, saved);
             return Results.Ok(View(saved));

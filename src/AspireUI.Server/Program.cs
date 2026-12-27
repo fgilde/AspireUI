@@ -94,6 +94,7 @@ app.UseAuthentication();
 // Before UseAuthorization on purpose: a request that is refused is exactly the kind of activity the
 // log is for, and a refusal never reaches anything downstream of the authorization middleware.
 app.UseMiddleware<AuditMiddleware>();
+app.UseExternalAppToken();
 app.UseAuthorization();
 app.UseMiddleware<StackLockMiddleware>();
 app.MapAuthEndpoints();

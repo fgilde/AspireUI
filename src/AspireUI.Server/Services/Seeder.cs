@@ -229,13 +229,19 @@ public static class Seeder
     /// </summary>
     public static void SeedExternalTokens(ExternalAppStore externalApps, TargetStore? targets, IEnumerable<SeedExternalToken>? list)
     {
+        var given = (list ?? []).ToList();
+        if (given.Any(t => t is null)) Console.Error.WriteLine("seed: an empty entry in externalTokens is left out");
         // The last one of a name only: two values would take turns at every start and undo a revocation.
-        foreach (var t in (list ?? []).GroupBy(t => t.Name?.Trim() ?? "", StringComparer.OrdinalIgnoreCase).Select(g => g.Last()))
+        foreach (var t in given.Where(t => t is not null).GroupBy(t => t.Name?.Trim() ?? "", StringComparer.OrdinalIgnoreCase).Select(g => g.Last()))
         {
             // An unknown target is kept as it is written: such a token creates nothing, instead of using this machine.
             var target = Blank(t.Target);
             target = targets?.List().FirstOrDefault(x => x.Id == target || string.Equals(x.Name, target, StringComparison.OrdinalIgnoreCase))?.Id ?? target;
-            try { externalApps.SeedToken(t.Name, t.Token, t.Limits ?? new(), t.PrivateOrigins ?? [], target); }
+            try
+            {
+                if (!externalApps.SeedToken(t.Name, t.Token, t.Limits ?? new(), t.PrivateOrigins ?? [], target))
+                    Console.Error.WriteLine($"seed: external apps token '{t.Name}': an administrator made a token of this name; it is left as it is");
+            }
             catch (ArgumentException ex) { Console.Error.WriteLine($"seed: external apps token '{t.Name}': {ex.Message}"); }
         }
     }

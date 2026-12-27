@@ -88,7 +88,9 @@ seeds one token named `external`; the seed file takes any number under `external
 
 A token that is there already keeps its limits, private origins and target. Its value is the exception to
 the rule above: when it changes, the new value replaces the old one and the token keeps its apps. A token
-somebody revoked stays revoked until its value changes.
+somebody revoked stays revoked until its value changes. The seed changes only tokens it made itself: when
+an administrator made one of the same name, that one stays as it is, the seed makes none next to it, and
+the server's log says so.
 
 The application sends the token in the header `X-AspireUI-Token`:
 

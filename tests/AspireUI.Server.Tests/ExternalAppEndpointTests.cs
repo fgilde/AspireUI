@@ -114,6 +114,41 @@ public class ExternalAppEndpointTests(ExternalAppFactory f) : IClassFixture<Exte
         await Refused(session, null);
     }
 
+    /// <summary>A body that notices when it is read.</summary>
+    private sealed class Watched() : MemoryStream(Encoding.UTF8.GetBytes("{}"))
+    {
+        public bool WasRead { get; private set; }
+        public override int Read(byte[] buffer, int offset, int count) { WasRead = true; return base.Read(buffer, offset, count); }
+        public override int Read(Span<byte> buffer) { WasRead = true; return base.Read(buffer); }
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken stop) { WasRead = true; return base.ReadAsync(buffer, offset, count, stop); }
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken stop = default) { WasRead = true; return base.ReadAsync(buffer, stop); }
+    }
+
+    // Every route of the group, also one that is added later and binds its body.
+    [Fact]
+    public async Task No_body_is_read_before_the_token_is_known()
+    {
+        var routes = Get<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>()
+            .Where(e => ("/" + e.RoutePattern.RawText!.TrimStart('/')).StartsWith("/api/external/", StringComparison.OrdinalIgnoreCase)).ToList();
+        Assert.True(routes.Count >= 6, $"only {routes.Count} routes were found");
+
+        foreach (var route in routes)
+            foreach (var method in route.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods ?? ["POST"])
+            {
+                var body = new Watched();
+                var path = "/" + Regex.Replace(route.RoutePattern.RawText!.TrimStart('/'), @"\{[^}]*\}", "1");
+                var answer = await f.Server.SendAsync(ctx =>
+                {
+                    ctx.Request.Method = method;
+                    ctx.Request.Path = path;
+                    ctx.Request.ContentType = "application/json";
+                    ctx.Request.ContentLength = body.Length;
+                    ctx.Request.Body = body;
+                });
+                Assert.True(answer.Response.StatusCode == 401 && !body.WasRead, $"{method} {path}: {answer.Response.StatusCode}, body read: {body.WasRead}");
+            }
+    }
+
     private string SignedUp()
     {
         var name = "session-" + Guid.NewGuid().ToString("n")[..6];
@@ -324,7 +359,7 @@ public class ExternalAppEndpointTests(ExternalAppFactory f) : IClassFixture<Exte
         f.Docker.Answers["version"] = new(false, "Cannot connect to the Docker daemon at tcp://10.1.2.3:2376");
         try
         {
-            Get<ExternalAppProbe>().Check(local, refresh: true);
+            await Get<ExternalAppProbe>().Check(local, refresh: true);
 
             var reason = await Expect(HttpStatusCode.ServiceUnavailable, "external.not_ready",
                 await client.PutAsJsonAsync("/api/external/apps/app-1", App()));
@@ -343,8 +378,24 @@ public class ExternalAppEndpointTests(ExternalAppFactory f) : IClassFixture<Exte
         finally
         {
             f.Docker.Answers["version"] = good;
-            Get<ExternalAppProbe>().Check(local, refresh: true);
+            await Get<ExternalAppProbe>().Check(local, refresh: true);
         }
+    }
+
+    // A change that comes after a delete makes a new app, and that needs a host that passed.
+    [Fact]
+    public void An_app_that_is_gone_is_not_made_again_by_a_change()
+    {
+        var store = Get<ExternalAppStore>();
+        var (token, _, _) = Caller();
+        var app = new ExternalApp(ExternalAppStore.NewAppId(), token.Id, "app-1", "Orders", "kim", new Dictionary<string, string>(), []);
+
+        Assert.Null(store.PutApp(app, maxApps: null));
+        Assert.Empty(store.ListApps(token.Id));
+        Assert.NotNull(store.PutApp(app, maxApps: 1));
+        Assert.Equal("Changed", store.PutApp(app with { Name = "Changed" }, maxApps: null)!.Name);
+        store.DeleteApp(app.Id);
+        Assert.Null(store.PutApp(app, maxApps: null));
     }
 
     // TargetService falls back to this machine for a target it does not know.

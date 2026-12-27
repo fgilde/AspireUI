@@ -167,6 +167,28 @@ public class SeederTests
         Assert.Null(store.Resolve(ValueA));
     }
 
+    // The name is not ownership: a token an administrator made is not the seed's to change.
+    [Fact]
+    public void The_seed_renews_only_a_token_it_made()
+    {
+        var (store, seed) = External();
+        var (_, made) = store.CreateToken("External", new ExternalAppLimits(), [], null);
+        seed(Env(ValueA));
+        Assert.Null(store.Resolve(ValueA));
+        Assert.NotNull(store.Resolve(made));
+        Assert.Single(store.ListTokens());
+
+        store.DeleteToken(store.Resolve(made)!.Id);
+        seed(Env(ValueA));
+        var seeded = store.Resolve(ValueA)!;
+        store.DeleteToken(seeded.Id);
+        var (_, second) = store.CreateToken("external", new ExternalAppLimits(), [], null);
+
+        seed(Env(ValueB));
+        Assert.Equal(seeded.Id, store.Resolve(ValueB)!.Id);
+        Assert.NotNull(store.Resolve(second));
+    }
+
     [Fact]
     public void Two_values_for_one_name_do_not_undo_a_revocation()
     {
@@ -191,6 +213,7 @@ public class SeederTests
             ["ASPIREUI_TARGETS"] = "Big Box=ssh://deploy@box.example.com",
             ["ASPIREUI_SEED"] = $$"""
                 { "externalTokens": [
+                    null,
                     { "name": "short", "token": "too-short" },
                     { "name": "none", "token": "{{ValueB}}", "limits": { "memoryMb": 0 } },
                     { "token": "{{ValueB}}" },

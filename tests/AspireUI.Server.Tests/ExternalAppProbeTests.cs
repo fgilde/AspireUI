@@ -26,8 +26,14 @@ public class ExternalAppProbeTests
             ["other"] = new(true, "asked-name\ndone"),
         };
 
+        public List<string> Log { get; } = [];
+        public Clock Clock { get; } = new();
+        public Action<string> Before { get; set; } = _ => { };
+        public int Asked => Runs.Count(r => r.StartsWith("version"));
+
         public ExternalAppProbe Probe => new((_, _, argv) =>
         {
+            Before(argv[0]);
             Runs.Add(string.Join(' ', argv));
             var key = argv[0] switch
             {
@@ -36,14 +42,20 @@ public class ExternalAppProbeTests
                 _ => argv[0],
             };
             return Answers.GetValueOrDefault(key) ?? new(true, "");
-        }, Prefix);
+        }, Prefix, Clock, Log.Add);
+    }
+
+    internal sealed class Clock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = DateTimeOffset.UnixEpoch;
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 
     private static ExternalProbeResult With(string question, bool ok, string log, out FakeHost host)
     {
         host = new FakeHost();
         host.Answers[question] = new(ok, log);
-        return host.Probe.Check(Local);
+        return host.Probe.Ask(Local);
     }
 
     [Fact]
@@ -51,7 +63,7 @@ public class ExternalAppProbeTests
     {
         var host = new FakeHost();
 
-        Assert.Equal(new ExternalProbeResult(true, null), host.Probe.Check(Local));
+        Assert.Equal(new ExternalProbeResult(true, null), host.Probe.Ask(Local));
 
         Assert.Contains(host.Runs, r => r.Contains("arping") && r.Contains("172.30.0.1 "));
         Assert.StartsWith("rm --force axtest-probe-", host.Runs[^2]);
@@ -96,14 +108,14 @@ public class ExternalAppProbeTests
         var odd = new FakeHost();
         odd.Answers["version"] = new(true, "28 at tcp://10.1.2.3:2376");
         odd.Answers["network create"] = new(false, raw);
-        Assert.Contains("runs an unknown version", odd.Probe.Check(Local).Reason);
+        Assert.Contains("runs an unknown version", odd.Probe.Ask(Local).Reason);
     }
 
     [Fact]
     public void What_the_probe_creates_has_a_neutral_name_and_a_label()
     {
         var host = new FakeHost { Prefix = ExternalAppProbe.NamePrefix };
-        host.Probe.Check(Local);
+        host.Probe.Ask(Local);
 
         var created = host.Runs.Where(r => r.StartsWith("network create") || r.StartsWith("run ")).ToList();
         Assert.Equal(5, created.Count);
@@ -170,7 +182,7 @@ public class ExternalAppProbeTests
     public void A_target_that_is_no_docker_host_is_not_asked(string kind)
     {
         var host = new FakeHost();
-        var result = host.Probe.Check(Local with { Kind = kind, Name = "cluster" });
+        var result = host.Probe.Ask(Local with { Kind = kind, Name = "cluster" });
 
         Assert.False(result.Ok);
         Assert.Contains("need a Docker host", result.Reason);
@@ -179,27 +191,86 @@ public class ExternalAppProbeTests
     }
 
     [Fact]
-    public void The_answer_is_kept_per_target_until_asked_again()
+    public async Task The_answer_is_kept_per_target_until_asked_again()
     {
         var host = new FakeHost();
         var probe = host.Probe;
-        int Asked() => host.Runs.Count(r => r.StartsWith("version"));
 
-        probe.Check(Local);
-        probe.Check(Local);
-        Assert.Equal(1, Asked());
-        probe.Check(Local with { Id = "box" });
-        Assert.Equal(2, Asked());
-        probe.Check(Local, refresh: true);
-        Assert.Equal(3, Asked());
-        probe.Check(Local with { UpdatedAt = "changed" });
-        Assert.Equal(4, Asked());
+        await probe.Check(Local);
+        host.Clock.Now += TimeSpan.FromDays(1);
+        await probe.Check(Local);
+        Assert.Equal(1, host.Asked);
+        await probe.Check(Local with { Id = "box" });
+        Assert.Equal(2, host.Asked);
+        await probe.Check(Local, refresh: true);
+        Assert.Equal(3, host.Asked);
+        await probe.Check(Local with { UpdatedAt = "changed" });
+        Assert.Equal(4, host.Asked);
+    }
+
+    // An outage is no verdict on the host, and a host that lets a container out does not mend by waiting.
+    [Theory]
+    [InlineData("version", false, "Cannot connect to the Docker daemon", true)]
+    [InlineData("alone", false, "no route to registry", true)]
+    [InlineData("alone", true, "asked-route\ndone", true)]
+    [InlineData("network create", false, "Cannot connect to the Docker daemon", true)]
+    [InlineData("alone", true, "host\ndone", false)]
+    [InlineData("other", true, "alias\ndone", false)]
+    [InlineData("compose", true, "2.20.0", false)]
+    public async Task Only_an_outage_is_asked_again_and_once_a_minute(string question, bool ok, string log, bool again)
+    {
+        var host = new FakeHost();
+        var probe = host.Probe;
+        var good = host.Answers[question];
+        host.Answers[question] = new(ok, log);
+        Assert.False((await probe.Check(Local)).Ok);
+        host.Answers[question] = good;
+
+        host.Clock.Now += TimeSpan.FromSeconds(59);
+        Assert.False((await probe.Check(Local)).Ok);
+        Assert.Equal(1, host.Asked);
+
+        host.Clock.Now += TimeSpan.FromSeconds(2);
+        Assert.Equal(again, (await probe.Check(Local)).Ok);
+        Assert.Equal(again ? 2 : 1, host.Asked);
+    }
+
+    [Fact]
+    public async Task Many_who_ask_a_host_that_hangs_wait_for_one_answer_and_hold_no_thread()
+    {
+        var host = new FakeHost();
+        using var hangs = new ManualResetEventSlim();
+        host.Before = question => { if (question == "version") hangs.Wait(); };
+        var probe = host.Probe;
+
+        // On this one thread: a call that waited for the host would never come back.
+        var asked = Enumerable.Range(0, 100).Select(_ => probe.Check(Local)).ToList();
+        Assert.All(asked, a => Assert.False(a.IsCompleted));
+
+        hangs.Set();
+        Assert.All(await Task.WhenAll(asked), a => Assert.True(a.Ok));
+        Assert.Equal(1, host.Asked);
+    }
+
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    public void A_network_is_left_behind_only_when_it_was_there(bool created, bool removed, bool said)
+    {
+        var host = new FakeHost();
+        host.Answers["network create"] = new(created, "id");
+        host.Answers["network rm"] = new(removed, "network has active endpoints");
+
+        host.Probe.Ask(Local);
+
+        Assert.Equal(said, host.Log.Any(l => l.Contains("left behind")));
     }
 
     [Fact]
     public void A_runner_that_throws_is_a_no()
     {
-        var result = new ExternalAppProbe((_, _, _) => throw new InvalidOperationException("no key")).Check(Local);
+        var result = new ExternalAppProbe((_, _, _) => throw new InvalidOperationException("no key")).Ask(Local);
 
         Assert.False(result.Ok);
         Assert.Contains("could not be checked", result.Reason);
@@ -214,6 +285,6 @@ public class ExternalAppProbeTests
         var db = Path.Combine(root, "t.db");
         var targets = new TargetService(new TargetStore(db), new SecretStore(db), root);
 
-        Assert.Equal(new ExternalProbeResult(true, null), new ExternalAppProbe(targets, "axtest-probe-").Check(targets.Resolve(null)));
+        Assert.Equal(new ExternalProbeResult(true, null), new ExternalAppProbe(targets, "axtest-probe-").Ask(targets.Resolve(null)));
     }
 }
