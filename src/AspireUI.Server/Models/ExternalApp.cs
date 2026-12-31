@@ -19,6 +19,9 @@ public record ExternalApp(string Id, string TokenId, string ExternalId, string N
 public record ExternalBuild(string AppId, string Revision, string State, string Log, string? Image, string? Error,
     string CreatedAt, string? FinishedAt);
 
+/// <summary>A build in a list: without its log, which can have 200 KB.</summary>
+public record ExternalBuildEntry(string AppId, string Revision, string State, string? Image, string? Error, string CreatedAt, string? FinishedAt);
+
 /// <summary>
 /// Name: live | preview. State: deploying | running | unhealthy | stopped | failed. <c>CheckedAt</c> is empty until
 /// <c>Spec</c> has answered once; until then <c>Good</c> is the last version that did, if there was one. <c>OverMb</c> is the

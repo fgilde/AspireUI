@@ -39,7 +39,8 @@ public class ExternalAppStore
                 wanted INTEGER NOT NULL, checked_at TEXT, good TEXT, over_mb INTEGER, note TEXT, PRIMARY KEY (app_id, name));
             CREATE TABLE IF NOT EXISTS external_removed (app_id TEXT NOT NULL, name TEXT NOT NULL, external_id TEXT NOT NULL,
                 removed_at TEXT NOT NULL, over_mb INTEGER, PRIMARY KEY (app_id, name));
-            """);
+            CREATE INDEX IF NOT EXISTS external_builds_listed ON external_builds (app_id, created_at, revision, state, image, error, finished_at);
+            """);   // the index has all of a list, which would read past every log without it
         // Tables made by an earlier build have no such column yet.
         AddColumn("external_tokens", "seeded", "INTEGER NOT NULL DEFAULT 0");
         AddColumn("external_environments", "good", "TEXT");
@@ -266,8 +267,10 @@ public class ExternalAppStore
         Query($"SELECT {BuildColumns} FROM external_builds WHERE app_id=$a AND revision=$r", ReadBuild,
             ("$a", appId), ("$r", revision)).FirstOrDefault();
 
-    public IReadOnlyList<ExternalBuild> ListBuilds(string appId) =>
-        Query($"SELECT {BuildColumns} FROM external_builds WHERE app_id=$a ORDER BY created_at DESC", ReadBuild, ("$a", appId));
+    /// <summary>The newest first.</summary>
+    public IReadOnlyList<ExternalBuildEntry> ListBuilds(string appId) =>
+        Query("SELECT app_id,revision,state,image,error,created_at,finished_at FROM external_builds WHERE app_id=$a ORDER BY created_at DESC",
+            r => new ExternalBuildEntry(r.GetString(0), r.GetString(1), r.GetString(2), Text(r, 3), Text(r, 4), r.GetString(5), Text(r, 6)), ("$a", appId));
 
     /// <summary>False, and nothing is written, when the app is gone.</summary>
     public bool SaveBuild(ExternalBuild build)

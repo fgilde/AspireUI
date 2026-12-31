@@ -210,7 +210,7 @@ public class ExternalAppBuilder
         foreach (var app in _store.ListAllApps())
         {
             var cut = _store.ListBuilds(app.Id).Where(b => b.State is "queued" or "running").ToList();
-            foreach (var build in cut) _store.SaveBuild(build with { State = "failed", Error = Restarted, FinishedAt = Now() });
+            foreach (var build in cut.Select(b => _store.GetBuild(b.AppId, b.Revision)!)) _store.SaveBuild(build with { State = "failed", Error = Restarted, FinishedAt = Now() });
             if (cut.Count > 0 && _targets(_store.FindToken(app.TokenId)?.TargetId) is { } target)
                 lock (_gate) Next(() =>
                 {
