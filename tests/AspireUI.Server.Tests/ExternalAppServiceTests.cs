@@ -183,7 +183,7 @@ public class ExternalAppServiceTests
         var (live, preview, other) = (await Deployed(one, 'a', "live"), await Deployed(one, 'a', "preview"), await Deployed(two, 'a', "live"));
 
         Assert.Equal((live.User, true), (preview.User, live.User != other.User));
-        Assert.All(new[] { live.User, other.User }, u => Assert.Matches(@"\A1000\d\d:1000\d\d\z", u));
+        Assert.All(new[] { live.User, other.User }, u => Assert.Matches(@"\A20000000\d\d:20000000\d\d\z", u));
         List<string> all = [.. live.Subnets, .. preview.Subnets, .. other.Subnets];
         Assert.Equal(6, all.Distinct().Count());
         Assert.All(all, s => Assert.Matches(@"\A198\.18\.0\.\d+/29\z", s));
