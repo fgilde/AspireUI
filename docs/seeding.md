@@ -92,8 +92,11 @@ A token that is there already keeps its limits, private origins and target. Its 
 the rule above: when it changes, the new value replaces the old one and the token keeps its apps. A token
 somebody revoked stays revoked until its value changes. (Private origins are described
 [below](#what-an-app-may-reach).) The seed changes only tokens it made itself: when
-an administrator made one of the same name, that one stays as it is, the seed makes none next to it, and
-the server's log says so.
+an administrator made one of the same name, that one stays as it is and the seed makes none next to it.
+
+An entry that breaks a rule is left out, and the token does not work. The server's log names it and says why: it has no name or no value, the value
+has fewer than 32 characters or is already the one of another token, a private origin is wrong, or a limit is below the least one
+(0.01 CPUs, 6 MB of memory, 1 for the others, only `maxApps` may be 0). When a name comes twice, only the last entry counts.
 
 The application sends the token in the header `X-AspireUI-Token`:
 

@@ -106,13 +106,15 @@ public class ExternalAppStore
     /// <summary>
     /// A token whose value the caller of this server knows already. One that has this value stays as it is,
     /// also when an administrator revoked it. Another value goes to the token the seed made under this name,
-    /// which is valid again and keeps its apps, limits, origins and target. False: an administrator's token
-    /// has the name. It is not the seed's to change, and nothing is made. A bad private origin is refused also when the
-    /// token is there and the list would not count: whoever wrote it has to hear of it.
+    /// which is valid again and keeps its apps, limits, origins and target. Bad limits and private origins are refused also
+    /// when the token is there and they would not count: whoever wrote them has to hear of it.
     /// </summary>
-    public bool SeedToken(string name, string value, ExternalAppLimits limits, IReadOnlyList<string> privateOrigins, string? targetId)
+    /// <returns>Why nothing was done although nothing is wrong with the entry itself, or null.</returns>
+    public string? SeedToken(string name, string value, ExternalAppLimits limits, IReadOnlyList<string> privateOrigins, string? targetId)
     {
-        Require(!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(value), "name or token");
+        if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("it has no name");
+        if (string.IsNullOrWhiteSpace(value)) throw new ArgumentException("it has no value");
+        RequireLimits(limits);
         if (ExternalAppGateway.Problem(privateOrigins) is { } problem)
         {
             var bad = privateOrigins.Where(o => ExternalAppGateway.PrivateOrigin(o) is null).ToList();
@@ -121,16 +123,19 @@ public class ExternalAppStore
         }
         lock (_writes)
         {
-            if (Query("SELECT 1 FROM external_tokens WHERE hash=$h", r => r.GetInt32(0), ("$h", Hash(value.Trim()))).Count > 0) return true;
+            if (Query("SELECT name FROM external_tokens WHERE hash=$h", r => r.GetString(0), ("$h", Hash(value.Trim()))).FirstOrDefault() is { } owner)
+                return string.Equals(owner, name.Trim(), StringComparison.OrdinalIgnoreCase) ? null : $"its value is already the one of the token '{owner}'";
             RequireSecret(value.Trim());
             var renewed = Execute("""
                 UPDATE external_tokens SET hash=$h, prefix=$p, revoked_at=NULL WHERE id = (SELECT id FROM external_tokens
                     WHERE seeded=1 AND name=$n COLLATE NOCASE ORDER BY revoked_at IS NOT NULL, created_at DESC LIMIT 1)
                 """, ("$h", Hash(value.Trim())), ("$p", Shown(value.Trim())), ("$n", name.Trim()));
-            if (renewed > 0) return true;
-            if (ListTokens().Any(t => string.Equals(t.Name, name.Trim(), StringComparison.OrdinalIgnoreCase))) return false;
+            if (renewed > 0) return null;
+            if (ListTokens().Any(t => string.Equals(t.Name, name.Trim(), StringComparison.OrdinalIgnoreCase)))
+                return "an administrator made a token of this name; it is left as it is";
             var made = CreateToken(name, limits, privateOrigins, targetId, value).Token;
-            return Execute("UPDATE external_tokens SET seeded=1 WHERE id=$i", ("$i", made.Id)) > 0;
+            Execute("UPDATE external_tokens SET seeded=1 WHERE id=$i", ("$i", made.Id));
+            return null;
         }
     }
 
@@ -184,10 +189,19 @@ public class ExternalAppStore
         if (ExternalAppGateway.Problem(origins) is { } problem) throw new ArgumentException(problem);
     }
 
-    // Zero or less means "no limit" to docker, which is the opposite of what someone typing 0 wants here.
-    private static void RequireLimits(ExternalAppLimits l) => Require(
-        l.MaxApps >= 0 && double.IsFinite(l.Cpus) && l.Cpus > 0
-        && new[] { l.MemoryMb, l.Pids, l.DataMb, l.ContextMb, l.ImageMb, l.BuildMinutes }.All(v => v > 0), "limit");
+    /// <summary>
+    /// What is wrong with the limits of a token, or null. No app could run under less, and zero is "no limit" to docker,
+    /// which is the opposite of what someone typing 0 wants here.
+    /// </summary>
+    public static string? Problem(ExternalAppLimits l) =>
+        l.MaxApps >= 0 && double.IsFinite(l.Cpus) && l.Cpus >= ExternalAppCompose.LeastCpus && l.MemoryMb >= ExternalAppCompose.LeastMemoryMb
+        && new[] { l.Pids, l.DataMb, l.ContextMb, l.ImageMb, l.BuildMinutes }.All(v => v > 0) ? null
+            : $"Each limit has to be 1 or more, cpus {ExternalAppCompose.LeastCpus.ToString(CultureInfo.InvariantCulture)} or more, memoryMb {ExternalAppCompose.LeastMemoryMb} or more. Only maxApps may be 0.";
+
+    private static void RequireLimits(ExternalAppLimits limits)
+    {
+        if (Problem(limits) is { } problem) throw new ArgumentException(problem);
+    }
 
     // ---- apps
 

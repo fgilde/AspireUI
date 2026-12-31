@@ -233,7 +233,7 @@ public class ExternalAppGatewayTests
         {
             Assert.Equal([origin!], store.CreateToken("orders", new(), [origin!], null).Token.PrivateOrigins);
             Assert.True(store.SaveToken(token with { PrivateOrigins = [origin!] }));
-            Assert.True(store.SeedToken("seeded", secret, new(), [origin!], null));
+            Assert.Null(store.SeedToken("seeded", secret, new(), [origin!], null));
             return;
         }
         Assert.Throws<ArgumentException>(() => store.CreateToken("orders", new(), [origin!], null));

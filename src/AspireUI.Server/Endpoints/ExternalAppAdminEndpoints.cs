@@ -57,7 +57,7 @@ public static class ExternalAppAdminEndpoints
                 return Invalid($"The body has to be a JSON object with name, limits, privateOrigins and targetId and nothing else. The limits are {LimitsAre}, each a number.");
             if (!ExternalAppEndpoints.IsText(body.Name)) return Invalid("The name has to be a text of 1 to 200 characters without control characters.");
             var (limits, origins) = (With(new(), body.Limits), Origins(body.PrivateOrigins) ?? []);
-            if ((Problem(limits) ?? ExternalAppGateway.Problem(origins)) is { } problem) return Invalid(problem);
+            if ((ExternalAppStore.Problem(limits) ?? ExternalAppGateway.Problem(origins)) is { } problem) return Invalid(problem);
             if (targets.Find(body.TargetId) is null) return Invalid("There is no such Docker host.");
             var (token, secret) = store.CreateToken(body.Name!, limits, origins, body.TargetId);
             AuditMiddleware.Names(ctx, token.Id, token.Name);
@@ -73,7 +73,7 @@ public static class ExternalAppAdminEndpoints
                 return Invalid($"Only limits and privateOrigins of a token can be changed. The limits are {LimitsAre}, each a number.");
             // What is left out stays: nobody is to lose a limit by not writing it.
             var changed = token with { Limits = With(token.Limits, body.Limits), PrivateOrigins = Origins(body.PrivateOrigins) ?? token.PrivateOrigins };
-            if ((Problem(changed.Limits) ?? ExternalAppGateway.Problem(changed.PrivateOrigins)) is { } problem) return Invalid(problem);
+            if ((ExternalAppStore.Problem(changed.Limits) ?? ExternalAppGateway.Problem(changed.PrivateOrigins)) is { } problem) return Invalid(problem);
             if (!store.SaveToken(changed)) throw Refused(StatusCodes.Status409Conflict, "external.revoked", "The token is revoked and cannot be changed any more.");
             return Results.Ok(OneToken(token.Id));
         });
@@ -182,12 +182,6 @@ public static class ExternalAppAdminEndpoints
         l.MemoryMb ?? old.MemoryMb, l.Pids ?? old.Pids, l.DataMb ?? old.DataMb, l.ContextMb ?? old.ContextMb, l.ImageMb ?? old.ImageMb, l.BuildMinutes ?? old.BuildMinutes);
 
     private static List<string>? Origins(List<string?>? origins) => origins?.Select(o => o ?? "").ToList();
-
-    // No app could run under less, and zero is "no limit" to docker.
-    private static string? Problem(ExternalAppLimits l) =>
-        l.MaxApps >= 0 && double.IsFinite(l.Cpus) && l.Cpus >= ExternalAppCompose.LeastCpus && l.MemoryMb >= ExternalAppCompose.LeastMemoryMb
-        && new[] { l.Pids, l.DataMb, l.ContextMb, l.ImageMb, l.BuildMinutes }.All(v => v > 0) ? null
-            : $"Each limit has to be 1 or more, cpus {ExternalAppCompose.LeastCpus.ToString(System.Globalization.CultureInfo.InvariantCulture)} or more, memoryMb {ExternalAppCompose.LeastMemoryMb} or more. Only maxApps may be 0.";
 
     private static IResult Invalid(string message) => ExternalAppEndpoints.Error(StatusCodes.Status422UnprocessableEntity, "external.invalid", message);
     private static ExternalAppRefused Refused(int status, string code, string message) => new(status, code, message);

@@ -56,8 +56,8 @@ public class ExternalAppStoreTests
 
         var store = new ExternalAppStore(db, new SecretStore(db));
 
-        Assert.True(store.SeedToken("external", new string('v', 40), new(), [], null));
-        Assert.True(store.SeedToken("external", new string('w', 40), new(), [], null));   // renewed, so the mark is there
+        Assert.Null(store.SeedToken("external", new string('v', 40), new(), [], null));
+        Assert.Null(store.SeedToken("external", new string('w', 40), new(), [], null));   // renewed, so the mark is there
         Assert.Equal(["external", "kept"], store.ListTokens().Select(t => t.Name).Order());
         Assert.NotNull(store.FindToken(kept.Id));
     }
