@@ -95,7 +95,7 @@ export function ExternalApps() {
 
   const stop = async (a: ExternalAppInfo, e: ExternalEnvironmentInfo) => {
     if (await confirmAction(`Stop "${a.name}" (${e.name})?`,
-      a.tokenRevoked ? "Its token is revoked, so it cannot be started again. Its data stays." : `${MAY_RETURN} Its data stays.`, "Stop"))
+      (e.state === "stopped" ? "It does not run now, and AspireUI will not start it again by itself. " : "") + (a.tokenRevoked ? "Its token is revoked, so it cannot be started again. Its data stays." : `${MAY_RETURN} Its data stays.`), "Stop"))
       await act(() => api.stopExternalApp(a.id, e.name), `${a.name} is stopped`, "The app was not stopped");
   };
 
@@ -206,6 +206,9 @@ export function ExternalApps() {
                         </Table.Td>
                         <Table.Td>{e?.name ?? <Text size="sm" c="dimmed">none</Text>}</Table.Td>
                         <Table.Td miw={230} maw={340}>{e ? <State e={e} /> : <Text size="sm" c="dimmed">not deployed</Text>}
+                          {e?.state === "stopped" && e.wanted && !a.hostGone && (
+                            <Text size="xs" mt={4}>AspireUI starts it again the next time AspireUI itself starts. To prevent that, stop it here.</Text>
+                          )}
                           {a.hostGone && <Text size="xs" mt={4}>Its Docker host was removed from AspireUI, so it cannot be stopped or started here. What runs there goes on.</Text>}
                         </Table.Td>
                         <Table.Td maw={170}><Text size="sm" truncate title={a.owner}>{a.owner}</Text></Table.Td>
@@ -233,7 +236,7 @@ export function ExternalApps() {
                                   <Menu.Item leftSection={<IconPlayerPlay size={14} />} disabled={a.tokenRevoked}
                                     onClick={() => act(() => api.startExternalApp(a.id, e.name), `${a.name} is starting`, "The app was not started")}>Start</Menu.Item>
                                 )}
-                                {e.state !== "stopped" && <Menu.Item leftSection={<IconPlayerStop size={14} />} onClick={() => stop(a, e)}>Stop…</Menu.Item>}
+                                {(e.state !== "stopped" || e.wanted) && <Menu.Item leftSection={<IconPlayerStop size={14} />} onClick={() => stop(a, e)}>Stop…</Menu.Item>}
                                 <Menu.Divider />
                               </>}
                               <Menu.Item color="red" leftSection={<IconTrash size={14} />} onClick={() => setRemoving(a)}>Remove the app…</Menu.Item>

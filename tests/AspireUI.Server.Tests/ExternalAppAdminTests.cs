@@ -324,6 +324,25 @@ public class ExternalAppAdminTests(ExternalAppFactory f) : IClassFixture<Externa
         await Expect(HttpStatusCode.NotFound, "external.not_found", await admin.PostAsync($"{Admin}apps/app-1/live/stop", null));
     }
 
+    // Ended past AspireUI, for example with "docker stop": the next start of AspireUI would start it again.
+    [Fact]
+    public async Task An_app_that_does_not_run_and_is_still_wanted_can_be_stopped_for_good()
+    {
+        var (token, app, _, _) = await Running();
+        var (admin, _) = await SignedIn(true);
+        Store.SetState(app.Id, "live", "stopped", "It does not run on the Docker host.", "then");
+        Store.DeleteToken(token.Id);
+        Assert.True((await AppOf(admin, app)).GetProperty("environments")[0].GetProperty("wanted").GetBoolean());
+        var before = f.Builds.Runs.Count;
+
+        var answer = await Again(() => admin.PostAsync($"{Admin}apps/{app.Id}/live/stop", null));
+
+        Assert.Equal(HttpStatusCode.OK, answer.StatusCode);
+        Assert.False((await answer.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("environments")[0].GetProperty("wanted").GetBoolean());
+        Assert.Equal(("stopped", false, "then"), Store.GetEnvironment(app.Id, "live") is { } row ? (row.State, row.Wanted, row.CheckedAt) : default);
+        Assert.EndsWith("stop --timeout 5", Assert.Single(f.Builds.Lines.Skip(before)));   // compose says yes also when there is nothing to stop
+    }
+
     [Fact]
     public async Task An_app_over_its_data_limit_is_not_started_here_either()
     {

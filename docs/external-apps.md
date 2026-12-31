@@ -81,7 +81,8 @@ Revoking cannot be undone on the page. So if you only want an app to stop, stop 
 
 - **Logs**: the last 200 lines the app wrote.
 - **Stop**: the app stays stopped, also after a restart of AspireUI. The application can start or deploy it again, and it may do
-  that right away. If it must not, revoke its token first.
+  that right away. If it must not, revoke its token first. An app that was ended with Docker itself is **stopped** too, but AspireUI
+  starts it again the next time AspireUI starts. The row says so, and **Stop** prevents it.
 - **Start**: as if the application had started it. An app that was stopped for its data is refused, with the reason.
 - **Remove**: takes the whole app away, `live` and `preview`, with its images and builds. The data stays unless you tick
   **Delete its data too**, and then it is gone for good; AspireUI keeps no copy. Data that stayed is not picked up again, also
