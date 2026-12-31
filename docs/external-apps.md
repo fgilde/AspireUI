@@ -175,7 +175,9 @@ Each environment is a container made from one fixed template. An upload cannot c
 - It is alone in an isolated network with a **gateway**, a small container that belongs to it. Other apps, the Docker host at its private
   addresses and your network are out of reach.
 - The gateway lets out only encrypted connections to port 443 of the hosts the deploy named, and only when they lead to a public
-  address. The private origins above are the exception.
+  address. The private origins above are the exception. If your own network uses public addresses inside, name them in
+  `ASPIREUI_EXTERNAL_APPS_REFUSED=203.0.112.0/22;2001:db8:1::/48`, and neither an app, from its next deploy or start, nor a build gets there.
+  When AspireUI cannot read that setting, no Docker host qualifies.
 - From outside, the gateway answers only requests with a key that AspireUI alone knows.
 
 And what this does **not** hold:
@@ -189,6 +191,9 @@ And what this does **not** hold:
   between a hostile `Dockerfile` and the kernel. gVisor does not cover it.
 - **The gateway reads the name of a host and nothing behind it.** Many sites share the servers of one provider (a CDN). An app that may
   talk to one of them may be able to reach another one there. With Encrypted Client Hello the gateway sees only the outer name.
+- **The image can bring labels and variables with it.** Docker gives them to the container. Tools on the same Docker host that act on them, such as
+  Traefik, Watchtower or a proxy that reads `VIRTUAL_HOST`, would follow a stranger's settings. Do not run them there, or tell them to leave out
+  containers with the label `aspireui.external`.
 - **A Docker host with a public address** can be reached at it like any other server, if a host the app named leads there.
 
 None of this has been verified on a Docker host as a whole yet. The code is tested against a stand-in for Docker, and

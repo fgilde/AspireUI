@@ -115,7 +115,7 @@ public class ExternalAppBuilder
     private readonly ExternalAppStore _store;
     private readonly Func<string?, DeployTarget?> _targets;
     private readonly ExternalDocker _docker;
-    private readonly string _root, _prefix;
+    private readonly string _root, _prefix, _proxyConfig;
     private readonly TimeSpan _minute;
     private readonly Action<string> _log;
     private readonly Lock _gate = new();
@@ -127,16 +127,18 @@ public class ExternalAppBuilder
 
     /// <param name="targets">The Docker host of a token's target id; null when it is gone.</param>
     /// <param name="root">A folder of its own: it is emptied at the start.</param>
+    /// <param name="refused">More ranges a build may not reach, from <see cref="ExternalAppNetworks.Refused"/>.</param>
     public ExternalAppBuilder(ExternalAppStore store, Func<string?, DeployTarget?> targets, ExternalDocker docker, string root,
         string namePrefix = NamePrefix, TimeSpan? minute = null, Action<string>? log = null, IReadOnlyList<string>? refused = null)
     {
         (_store, _targets, _docker, _root, _prefix) = (store, targets, docker, Path.GetFullPath(root), namePrefix);
         _minute = minute ?? TimeSpan.FromMinutes(1);
         _log = log ?? Console.Error.WriteLine;
+        _proxyConfig = ProxyConfig.ReplaceLineEndings("\n").Replace("acl resolved ", string.Concat((refused ?? []).Select(r => $"acl private dst {r}\n")) + "acl resolved ");
     }
 
-    public ExternalAppBuilder(ExternalAppStore store, TargetService targets, string root, string namePrefix = NamePrefix)
-        : this(store, targets.Find, targets.Docker, root, namePrefix) { }
+    public ExternalAppBuilder(ExternalAppStore store, TargetService targets, string root, string namePrefix = NamePrefix, IReadOnlyList<string>? refused = null)
+        : this(store, targets.Find, targets.Docker, root, namePrefix, refused: refused) { }
 
     // ---- the archive
 
@@ -492,7 +494,7 @@ public class ExternalAppBuilder
         var squid = Run(target, stop, "create", "--name", names.Proxy, "--label", label, "--network", names.Network,
             "--user", "proxy", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only", "--tmpfs", "/tmp:size=16m",
             "--memory", "256m", "--memory-swap", "256m", "--pids-limit", "64", "--ulimit", "nofile=4096:4096",
-            "--env", "CONFIG=" + ProxyConfig.ReplaceLineEndings("\n"), "--entrypoint", "sh", ProxyImage,
+            "--env", "CONFIG=" + _proxyConfig, "--entrypoint", "sh", ProxyImage,
             "-c", "printf '%s\\n' \"$CONFIG\" > /tmp/squid.conf && exec /usr/sbin/squid-gnutls -N -d 1 -f /tmp/squid.conf");
         if (squid.Ok) squid = Run(target, stop, "network", "connect", "bridge", names.Proxy);
         if (squid.Ok) squid = Run(target, stop, "start", names.Proxy);

@@ -51,6 +51,7 @@ public partial class ExternalAppService
     private readonly ExternalAppAnswers _answers;
     private readonly string _root, _prefix;
     private readonly string? _runtime;
+    private readonly IReadOnlyList<string> _refused;
     private readonly TimeSpan _patience;
     private readonly Action<string> _log;
     private readonly Lock _gate = new();
@@ -61,15 +62,17 @@ public partial class ExternalAppService
     /// <param name="targets">The Docker host of a token's target id; null when it is gone.</param>
     /// <param name="root">A folder of its own. The compose files in it hold the values of the apps.</param>
     /// <param name="usedPorts">What is taken on a Docker host already, apart from external apps.</param>
+    /// <param name="refused">More ranges a declared host may not lead to, from <see cref="ExternalAppNetworks.Refused"/>.</param>
     public ExternalAppService(ExternalAppStore store, ExternalAppBuilder builder, Func<string?, DeployTarget?> targets, ExternalDocker docker,
         string root, Func<DeployTarget, IEnumerable<int>> usedPorts, string? runtime = null, ExternalAppAnswers? answers = null,
-        string namePrefix = ExternalAppBuilder.NamePrefix, TimeSpan? patience = null, Action<string>? log = null)
+        string namePrefix = ExternalAppBuilder.NamePrefix, TimeSpan? patience = null, Action<string>? log = null, IReadOnlyList<string>? refused = null)
     {
         (_store, _builder, _targets, _docker, _usedPorts) = (store, builder, targets, docker, usedPorts);
         (_root, _prefix, _runtime) = (Path.GetFullPath(root), namePrefix, runtime);
         _answers = answers ?? Answers;
         _patience = patience ?? TimeSpan.FromSeconds(60);
         _log = log ?? Console.Error.WriteLine;
+        _refused = refused ?? [];
     }
 
     // ---- what a caller may ask for
@@ -223,7 +226,7 @@ public partial class ExternalAppService
             try
             {
                 WriteFile(app, row, new(_store.GetBuild(app.Id, row.Spec.Revision)?.Image ?? "none", row.Spec with { Env = values }, token.Limits, row.HostPort,
-                    ExternalAppGateway.Config(row.Spec.Port, null, key, reach.Names, reach.Private), _runtime, token.PrivateOrigins, app.Id,
+                    ExternalAppGateway.Config(row.Spec.Port, null, key, reach.Names, reach.Private, _refused), _runtime, token.PrivateOrigins, app.Id,
                     UserOf(app), subnets[0], subnets[1]));
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)

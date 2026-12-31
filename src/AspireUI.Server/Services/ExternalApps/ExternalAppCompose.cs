@@ -97,7 +97,7 @@ public static class ExternalAppCompose
                 image: {{Text(GatewayImage)}}
                 cap_drop: [ALL]
                 security_opt: ["no-new-privileges:true"]
-                cpus: 1
+                cpus: 0.25
                 mem_limit: 64m
                 pids_limit: 64
                 configs: [{ source: gateway, target: /usr/local/etc/haproxy/haproxy.cfg }]

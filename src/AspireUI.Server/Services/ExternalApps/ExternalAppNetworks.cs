@@ -13,6 +13,8 @@ public static class ExternalAppNetworks
     public const string Setting = "ASPIREUI_EXTERNAL_APPS_NETWORKS";
     public const string Misconfigured = Setting + " is not a range for the networks of external apps. It has to be like 10.200.0.0/16: "
         + "at least a /27, inside 10.0.0.0/8, 100.64.0.0/10, 172.16.0.0/12, 192.168.0.0/16 or 198.18.0.0/15.";
+    public const string RefusedSetting = "ASPIREUI_EXTERNAL_APPS_REFUSED";
+    public const string RefusedMisconfigured = RefusedSetting + " cannot be read. It has to be ranges like 203.0.112.0/22, separated by a semicolon.";
     public const string NoAddresses = "The Docker host has no free network addresses for this app. An administrator of AspireUI can give external apps another range.";
 
     /// <summary>
@@ -61,5 +63,14 @@ public static class ExternalAppNetworks
         return [.. Words(said).Select(w => IPNetwork.TryParse(w, out var range) ? range : (IPNetwork?)null).OfType<IPNetwork>()];
     }
 
-    public static IReadOnlyList<string>? Refused(string? setting) => [];
+    /// <summary>
+    /// More ranges no declared host and no build may lead to, separated by ";" or ",". Null when one of them is none, or takes in
+    /// the IPv4 addresses in IPv6 form: see <see cref="ExternalAppGateway.RefusedRanges"/>.
+    /// </summary>
+    public static IReadOnlyList<string>? Refused(string? setting)
+    {
+        var ranges = (setting ?? "").Split([';', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(Read).ToList();
+        return ranges.All(r => r is { PrefixLength: > 0 } range && !range.BaseAddress.IsIPv4MappedToIPv6 && !range.Contains(IPAddress.Parse("::ffff:0:0")))
+            ? [.. ranges.Select(r => r!.Value.ToString())] : null;
+    }
 }

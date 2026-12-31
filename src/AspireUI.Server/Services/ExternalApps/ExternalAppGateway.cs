@@ -118,6 +118,7 @@ public static class ExternalAppGateway
     /// <summary>
     /// The whole file. <paramref name="hosts"/> are names, reached with TLS on 443. <paramref name="basePath"/> is the
     /// path the app is served under: anything beside it is not passed on, the path itself is not changed.
+    /// <paramref name="refused"/> are ranges beside <see cref="RefusedRanges"/>.
     /// </summary>
     public static string Config(int appPort, string? basePath, string key, IReadOnlyList<string> hosts, IReadOnlyList<Uri> privateOrigins, IReadOnlyList<string>? refused = null)
     {
@@ -125,6 +126,7 @@ public static class ExternalAppGateway
         Require(basePath is null || (basePath.Length <= 200 && Regex.IsMatch(basePath, @"\A(/[A-Za-z0-9_-]+)+\z")), "base path");
         Require(Regex.IsMatch(key, @"\A[0-9a-f]{64}\z"), "key");
         Require(hosts.All(ExternalAppCompose.IsName), "hosts");
+        Require(ExternalAppNetworks.Refused(string.Join(';', refused ?? [])) is not null, "refused ranges");
         Require(privateOrigins.All(o => PrivateOrigin(o.OriginalString) == o) && PortsProblem(privateOrigins) is null, "private origins");
 
         // The two sides wait equally long, as the manual advises, and as long as the proxy route: an app may work on a
@@ -167,7 +169,7 @@ public static class ExternalAppGateway
         foreach (var port in privateOrigins.Where(SaysItsName).Select(o => o.Port).Concat(hosts.Select(_ => HttpsPort)).Distinct().Order())
         {
             var ofOperator = privateOrigins.Where(o => SaysItsName(o) && o.Port == port).Select(o => o.Host).Distinct().ToList();
-            WriteTls(text, port, [.. (port == HttpsPort ? hosts : []).Concat(ofOperator).Distinct()], ofOperator);
+            WriteTls(text, port, [.. (port == HttpsPort ? hosts : []).Concat(ofOperator).Distinct()], ofOperator, refused ?? []);
         }
         foreach (var origin in privateOrigins.Where(o => !SaysItsName(o)))
             text.AppendLine($"""
@@ -185,12 +187,12 @@ public static class ExternalAppGateway
     // The order is the protection: a greeting, a declared name, an address for it, none that is refused, and then a
     // connection to that very address. Without an address "set-dst" would leave the one the app connected to, which is
     // the gateway. A rule that lacks data waits for it until the delay is over, and then the condition is not met.
-    private static void WriteTls(StringBuilder text, int port, IReadOnlyList<string> names, IReadOnlyList<string> ofOperator)
+    private static void WriteTls(StringBuilder text, int port, IReadOnlyList<string> names, IReadOnlyList<string> ofOperator, IReadOnlyList<string> refused)
     {
         text.AppendLine($"frontend tls{port}\n  mode tcp\n  bind :{port}\n  tcp-request inspect-delay 10s");
         foreach (var name in names) text.AppendLine($"  acl declared req.ssl_sni -i {name}");
         foreach (var name in ofOperator) text.AppendLine($"  acl of_operator req.ssl_sni -i {name}");
-        foreach (var range in RefusedRanges) text.AppendLine($"  acl refused_address var(sess.address) -m ip {range}");
+        foreach (var range in RefusedRanges.Concat(refused)) text.AppendLine($"  acl refused_address var(sess.address) -m ip {range}");
         text.AppendLine($$"""
               tcp-request content reject unless { req.ssl_hello_type 1 }
               tcp-request content reject unless declared

@@ -340,7 +340,7 @@ names the origin. That holds for a token that is there already too: nothing of t
 Behind an origin with `http`, or with an address, the gateway passes on whatever the app sends to that port, not only HTTP.
 An administrator can also change them on the page **External apps**. When an origin is taken from a token, apps that run keep it until they are deployed or started again.
 
-The gateway has one CPU, 64 MB of memory and 512 connections, both directions together.
+The gateway has a quarter of a CPU, 64 MB of memory and 512 connections, both directions together.
 
 #### Sending requests to an app
 

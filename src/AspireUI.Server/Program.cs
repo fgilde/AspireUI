@@ -21,6 +21,7 @@ builder.Services.AddSingleton(_ => new SettingsStore(dbPath));
 builder.Services.AddSingleton(_ => new CatalogService());
 // Apps of other applications. One store per process: its lock holds per instance.
 var externalAppNetworks = ExternalAppNetworks.Range(Environment.GetEnvironmentVariable(ExternalAppNetworks.Setting));
+var externalAppRefused = ExternalAppNetworks.Refused(Environment.GetEnvironmentVariable(ExternalAppNetworks.RefusedSetting));
 builder.Services.AddSingleton(_ => new ExternalAppStore(dbPath, new SecretStore(dbPath, dataDir), externalAppNetworks));
 builder.Services.AddSingleton(_ => new TargetService(new TargetStore(dbPath), new SecretStore(dbPath, dataDir),
     Environment.GetEnvironmentVariable("WORKSPACE_DIR") ?? Path.Combine(dataDir, "workspace")));
@@ -28,16 +29,17 @@ var externalAppRuntime = Environment.GetEnvironmentVariable("ASPIREUI_EXTERNAL_A
 builder.Services.AddHttpForwarder();
 builder.Logging.QuietAddresses();
 builder.Services.AddSingleton(sp => new ExternalAppProbe(sp.GetRequiredService<TargetService>(), runtime: externalAppRuntime,
-    misconfigured: externalAppNetworks is null ? ExternalAppNetworks.Misconfigured : null));
+    misconfigured: externalAppNetworks is null ? ExternalAppNetworks.Misconfigured
+        : externalAppRefused is null ? ExternalAppNetworks.RefusedMisconfigured : null));
 builder.Services.AddSingleton(sp => new ExternalAppBuilder(sp.GetRequiredService<ExternalAppStore>(), sp.GetRequiredService<TargetService>(),
-    Path.Combine(Environment.GetEnvironmentVariable("WORKSPACE_DIR") ?? Path.Combine(dataDir, "workspace"), "_external")));
+    Path.Combine(Environment.GetEnvironmentVariable("WORKSPACE_DIR") ?? Path.Combine(dataDir, "workspace"), "_external"), refused: externalAppRefused));
 builder.Services.AddSingleton(sp =>
 {
     var (targets, stacks) = (sp.GetRequiredService<TargetService>(), sp.GetRequiredService<DeploymentStore>());
     return new ExternalAppService(sp.GetRequiredService<ExternalAppStore>(), sp.GetRequiredService<ExternalAppBuilder>(), targets.Find, targets.Docker,
         Path.Combine(Environment.GetEnvironmentVariable("WORKSPACE_DIR") ?? Path.Combine(dataDir, "workspace"), "_external-run"),
         target => ExternalAppService.UsedPorts(target, targets.UsedPortsOn(target), stacks.List()),
-        externalAppRuntime);
+        externalAppRuntime, refused: externalAppRefused);
 });
 builder.Services.AddSingleton(sp =>
 {
