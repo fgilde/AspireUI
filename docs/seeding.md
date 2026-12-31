@@ -191,7 +191,7 @@ refused too, not ignored.
 | `dataMb` | From 1 MB up to the limit of the token (1024), which holds when it is left out. More than that is refused. See [below](#the-data-limit) for what happens to an app that keeps more |
 
 The number of processes is always the one of the token (`pids`, 128). A container is made of one fixed template. The app
-runs as a user of its own without root rights, whose number AspireUI chooses (from 100001 up, the same for `live` and `preview`), so the image must
+runs as a user of its own without root rights, whose number AspireUI chooses (from 2000000001 up, the same for `live` and `preview`), so the image must
 not count on a certain user. It has no capability and no way to gain one. Its file system is read-only, except `/tmp`
 (64 MB, in memory) and `/data`, a volume that belongs to that user and starts empty, whatever the image holds there. It is
 attached to an isolated network of its own, together with a gateway, which is the only thing with a published port. The

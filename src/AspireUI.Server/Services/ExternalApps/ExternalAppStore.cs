@@ -431,7 +431,9 @@ public class ExternalAppStore
         }
     }
 
-    private const int FirstUid = 100_000;   // above the users of a system and of the images
+    // A range nobody else gives out: above the ids user namespaces get, from 100,000 to about 600,100,000, which the steps of
+    // a build have too, and below 2^31, because some tools read an id as a number with a sign.
+    private const int FirstUid = 2_000_000_000;
 
     /// <summary>
     /// The addresses of the networks of an app: those it has, and the lowest free ones for the others. Null, and nothing is

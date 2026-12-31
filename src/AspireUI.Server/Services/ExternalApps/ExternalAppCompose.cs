@@ -53,7 +53,7 @@ public static class ExternalAppCompose
         var cpus = Math.Floor(Math.Min(deploy.Cpus ?? limits.Cpus, limits.Cpus) * 1000) / 1000;
         var memory = Math.Min(deploy.MemoryMb ?? limits.MemoryMb, limits.MemoryMb);
         Require(ExternalAppNetworks.IsSlice(input.Inner) && ExternalAppNetworks.IsSlice(input.Outer) && input.Inner != input.Outer, "addresses of the networks");
-        Require(Regex.IsMatch(input.User, @"\A([1-9][0-9]{5,8}):\1\z"), "user");   // never root or one of the image
+        Require(Regex.IsMatch(input.User, @"\A(20[0-9]{8}):\1\z"), "user");   // never root or one of the image
         Require(cpus >= LeastCpus && memory >= LeastMemoryMb && limits.Pids > 0, "limits");
         Require(deploy.Port is > 0 and <= 65535 && input.HostPort is > 0 and <= 65535, "port");
         Require(deploy.Env.Keys.All(IsVariable), "names of the environment");
