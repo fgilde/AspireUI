@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using System.Threading.RateLimiting;
 using AspireUI.Server.Models;
 using AspireUI.Server.Services;
 using AspireUI.Server.Services.ExternalApps;
@@ -20,6 +21,7 @@ public static class ExternalAppEndpoints
     private const string Prefix = "/api/external";
     private const int MaxBodyBytes = 64 * 1024;
     private const int MaxText = 200;
+    private const int MostAtOnce = 8;
     private const int MaxLabels = 32;
     private const int MaxKeep = 100;
 
@@ -56,6 +58,10 @@ public static class ExternalAppEndpoints
     public static void UseExternalAppToken(this WebApplication app)
     {
         var store = app.Services.GetRequiredService<ExternalAppStore>();
+        // An answer can cost a thread, a docker process and the memory of a log, and all tokens share those of this server.
+        var turns = PartitionedRateLimiter.Create<string, string>(id =>
+            RateLimitPartition.GetConcurrencyLimiter(id, _ => new() { PermitLimit = MostAtOnce, QueueLimit = 0 }));
+        app.Lifetime.ApplicationStopped.Register(turns.Dispose);
         app.Use(async (ctx, next) =>
         {
             if (ctx.Request.Path.StartsWithSegments(Prefix))
@@ -66,6 +72,17 @@ public static class ExternalAppEndpoints
                     return;
                 }
                 ctx.Items[typeof(ExternalToken)] = token;
+                // Not the visitors of its apps, who can be many and stay for long.
+                using var turn = ctx.Items.ContainsKey(ProxyPath) ? null : turns.AttemptAcquire(token.Id);
+                if (turn is { IsAcquired: false })
+                {
+                    ctx.Response.Headers.RetryAfter = "1";
+                    await Error(StatusCodes.Status429TooManyRequests, "external.busy",
+                        $"This token has {MostAtOnce} requests open already. Try again when one of them is answered.").ExecuteAsync(ctx);
+                    return;
+                }
+                await next(ctx);
+                return;
             }
             await next(ctx);
         });
@@ -159,7 +176,7 @@ public static class ExternalAppEndpoints
                 return Invalid("The body has to be a ZIP archive, sent as application/zip.");
             var limit = token.Limits.ContextMb;
             if (ctx.Request.ContentLength > limit * 1024L * 1024) return Invalid(ExternalAppArchive.TooLarge(limit));
-            if (builder.IsFull(found.Id)) throw ExternalAppBuilder.Full();
+            using var place = builder.TakePlace(found.Id);
             if (await Host(ctx) is { Ok: false } host)
                 return Error(StatusCodes.Status503ServiceUnavailable, "external.not_ready", host.Reason!);
             if (await Task.Run(() => builder.SpaceProblem(token, ctx.RequestAborted)) is { } full)

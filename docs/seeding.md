@@ -121,6 +121,10 @@ The application sends the token in the header `X-AspireUI-Token`:
 [the app keeps too much](#the-data-limit)), `external.invalid` (422) and `external.not_ready` (503), on the proxy route also
 `external.stopped` (409) and `external.no_answer` (502).
 
+A token gets eight answers at a time. One more request at once is answered with `429`, the code `external.busy` and a `Retry-After`
+in seconds, and nothing is done for it: send it again. An upload counts until it has arrived. The proxy route is not counted, so the
+visitors of an app take no turn away from the application.
+
 #### Builds
 
 A `revision` is 64 hexadecimal digits in lower case, usually the SHA-256 of the sources. The archive holds a
@@ -140,7 +144,7 @@ once more.
 | Time | `buildMinutes` of the token (10), then the builder is killed |
 | Image | `imageMb` of the token (1024). The only `VOLUME` it may declare is `/data` |
 | Builder | 2 CPUs, 2 GB of memory, 2 GB of cache kept per app |
-| Waiting | 3 unfinished builds per app |
+| Waiting | 3 unfinished builds per app. An upload that is still going on counts as one |
 | Free space | At least 5 GB on the disks of the Docker host where images and volumes are, asked before a build and before a deploy. With less, or when the host cannot be asked, the answer is `503` and nothing is queued |
 | Kept | The last 200 KB of a log; the images of the environments, of `keep` and of the three newest good builds |
 

@@ -118,6 +118,7 @@ public class ExternalAppBuilder
     private readonly Action<string> _log;
     private readonly Lock _gate = new();
     private readonly List<Job> _jobs = [];
+    private readonly Dictionary<string, int> _uploads = [];
     private Task _queue = Task.CompletedTask;
 
     /// <param name="targets">The Docker host of a token's target id; null when it is gone.</param>
@@ -166,15 +167,32 @@ public class ExternalAppBuilder
 
     // ---- the queue
 
-    /// <summary>So many builds of an app wait or run that another one has to wait for its caller.</summary>
-    public bool IsFull(string appId)
+    /// <summary>
+    /// A place for an upload among the unfinished builds of an app, until it is given back; refused when all are taken.
+    /// </summary>
+    public IDisposable TakePlace(string appId)
     {
-        lock (_gate) return _jobs.Count(j => j.App.Id == appId) >= MaxUnfinished;
+        lock (_gate)
+        {
+            var uploads = _uploads.GetValueOrDefault(appId);
+            if (Unfinished(appId) + uploads >= MaxUnfinished) throw Full();
+            _uploads[appId] = uploads + 1;
+            return new Place(() =>
+            {
+                lock (_gate) if (--_uploads[appId] == 0) _uploads.Remove(appId);
+            });
+        }
     }
 
-    public IDisposable TakePlace(string appId) => new CancellationTokenSource();
+    private sealed class Place(Action giveBack) : IDisposable
+    {
+        private Action? _giveBack = giveBack;
+        public void Dispose() => Interlocked.Exchange(ref _giveBack, null)?.Invoke();
+    }
 
-    public static ExternalAppRefused Full() =>
+    private int Unfinished(string appId) => _jobs.Count(j => j.App.Id == appId);
+
+    private static ExternalAppRefused Full() =>
         new(StatusCodes.Status409Conflict, "external.limit", "Other builds of this app are waiting. Try again when one has ended.");
 
     /// <summary>Why the Docker host of a token has no room for a build, or null. Also when it cannot be asked.</summary>
@@ -190,8 +208,7 @@ public class ExternalAppBuilder
         lock (_gate)
         {
             if (_store.GetBuild(app.Id, revision) is { State: not "failed" } there) { Discard(directory); return there; }
-            // Again, and here for good: uploads that came at once all passed the first look.
-            if (IsFull(app.Id)) { Discard(directory); throw Full(); }
+            if (Unfinished(app.Id) >= MaxUnfinished) { Discard(directory); throw Full(); }
             var build = new ExternalBuild(app.Id, revision, "queued", "", null, null, Now(), null);
             if (!_store.SaveBuild(build)) { Discard(directory); return null; }
             var job = new Job(app, token, directory, build);
