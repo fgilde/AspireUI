@@ -115,8 +115,10 @@ public static class ExternalAppAdminEndpoints
 
         api.MapGet("/apps", () =>
         {
+            // The apps first: each has its token by then, also one that was made a moment ago.
+            var apps = store.ListAllApps();
             var tokens = store.ListTokens(revoked: true).ToDictionary(t => t.Id);
-            return Results.Ok(store.ListAllApps().Select(a => AppView(a, tokens[a.TokenId])));
+            return Results.Ok(apps.Select(a => AppView(a, tokens[a.TokenId])));
         });
 
         api.MapPost("/apps/{appId}/{environment}/stop", async (string appId, string environment, HttpContext ctx) =>

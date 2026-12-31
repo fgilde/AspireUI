@@ -627,16 +627,19 @@ public partial class ExternalAppService
     }
 
     /// <summary>Where the ports are that docker publishes on this machine.</summary>
-    public static IReadOnlyList<string> OwnAddresses() => OwnAddresses(File.Exists("/.dockerenv"), [], []);
-
-    public static IReadOnlyList<string> OwnAddresses(bool inContainer, IReadOnlyList<string> interfaces, IReadOnlyList<string> gateways)
+    public static IReadOnlyList<string> OwnAddresses()
     {
-        if (!inContainer) return ["localhost"];
-        // In a container this machine is the gateway of its network. One that shares the network of the host sees
-        // docker's bridges, and its gateway is the router: no key and no request of a visitor may go there.
+        if (!File.Exists("/.dockerenv")) return ["localhost"];
         var networks = NetworkInterface.GetAllNetworkInterfaces();
-        if (networks.Any(n => n.Name == "docker0" || n.Name.StartsWith("br-", StringComparison.Ordinal))) return ["localhost"];
-        return ["localhost", .. networks.SelectMany(n => n.GetIPProperties().GatewayAddresses)
-            .Select(g => g.Address).Where(a => a.AddressFamily == AddressFamily.InterNetwork && !a.Equals(IPAddress.Any)).Select(a => a.ToString())];
+        return OwnAddresses(true, [.. networks.Select(n => n.Name)], [.. networks.SelectMany(n => n.GetIPProperties().GatewayAddresses)
+            .Select(g => g.Address).Where(a => a.AddressFamily == AddressFamily.InterNetwork && !a.Equals(IPAddress.Any)).Select(a => a.ToString())]);
     }
+
+    /// <summary>
+    /// In a container this machine is the gateway of its network, and what listens at localhost there is something else. One
+    /// that shares the network of the host sees docker's bridges, and its gateway is the router: no key and no request of a
+    /// visitor may go to either.
+    /// </summary>
+    public static IReadOnlyList<string> OwnAddresses(bool inContainer, IReadOnlyList<string> interfaces, IReadOnlyList<string> gateways) =>
+        !inContainer || gateways.Count == 0 || interfaces.Any(n => n == "docker0" || n.StartsWith("br-", StringComparison.Ordinal)) ? ["localhost"] : gateways;
 }
