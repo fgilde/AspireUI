@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  ActionIcon, Alert, Badge, Button, Card, Center, Checkbox, Code, CopyButton, Group, Loader, Menu, Modal, NumberInput, ScrollArea,
+  ActionIcon, Alert, Badge, Button, Card, Center, Checkbox, Code, Group, Loader, Menu, Modal, NumberInput, ScrollArea,
   Select, SimpleGrid, Spoiler, Stack as MStack, Table, Text, TextInput, Textarea, Tooltip,
 } from "@mantine/core";
 import {
@@ -18,10 +18,10 @@ const DEFAULTS: ExternalLimits = { maxApps: 20, cpus: 0.5, memoryMb: 512, pids: 
 
 const LIMITS: { key: keyof ExternalLimits; label: string; suffix?: string; min: number; step?: number }[] = [
   { key: "maxApps", label: "Apps", min: 0 },
-  { key: "cpus", label: "CPUs per app", min: 0.01, step: 0.25 },
-  { key: "memoryMb", label: "Memory per app", suffix: " MB", min: 6, step: 64 },
-  { key: "pids", label: "Processes per app", min: 1 },
-  { key: "dataMb", label: "Data per app", suffix: " MB", min: 1, step: 128 },
+  { key: "cpus", label: "CPUs", min: 0.01, step: 0.25 },
+  { key: "memoryMb", label: "Memory", suffix: " MB", min: 6, step: 64 },
+  { key: "pids", label: "Processes", min: 1 },
+  { key: "dataMb", label: "Data", suffix: " MB", min: 1, step: 128 },
   { key: "contextMb", label: "Upload per build", suffix: " MB", min: 1 },
   { key: "imageMb", label: "Image size", suffix: " MB", min: 1, step: 128 },
   { key: "buildMinutes", label: "Time per build", suffix: " min", min: 1 },
@@ -80,23 +80,28 @@ export function ExternalApps() {
     return () => window.clearInterval(again);
   }, [load]);
 
-  const act = async (what: () => Promise<unknown>, done: string, failed: string) => {
+  // Which row waits for an answer; stopping can take half a minute.
+  const [busy, setBusy] = useState<string[]>([]);
+  const act = async (what: () => Promise<unknown>, done: string, failed: string, row: string) => {
+    setBusy(b => [...b, row]);
     try { await what(); toastOk(done); }
     catch (e) { toastErr(e, failed); }
     await load();
+    setBusy(b => b.filter(x => x !== row));
   };
 
   const revoke = async (t: ExternalTokenInfo) => {
-    const running = t.apps ? `Its ${t.apps} app${t.apps === 1 ? "" : "s"} go on running, and you can stop and remove them here. ` : "";
+    const running = t.apps === 1 ? "Its app goes on running, and you can stop and remove it here. "
+      : t.apps ? `Its ${t.apps} apps go on running, and you can stop and remove them here. ` : "";
     if (await confirmAction(`Revoke the token "${t.name}"?`,
-      `The application that uses it is locked out at once, and nobody reaches its apps through AspireUI any more. ${running}This cannot be undone here.`, "Revoke"))
-      await act(() => api.revokeExternalToken(t.id), t.apps ? "The token is revoked. Its apps go on running." : "The token is revoked.", "The token was not revoked");
+      `The application that uses it is locked out at once, and nobody reaches its apps through AspireUI any more, except over connections that are open already. ${running}This cannot be undone here.`, "Revoke"))
+      await act(() => api.revokeExternalToken(t.id), t.apps ? `The token is revoked. Its app${t.apps === 1 ? " goes" : "s go"} on running.` : "The token is revoked.", "The token was not revoked", t.id);
   };
 
   const stop = async (a: ExternalAppInfo, e: ExternalEnvironmentInfo) => {
     if (await confirmAction(`Stop "${a.name}" (${e.name})?`,
-      (e.state === "stopped" ? "It does not run now, and AspireUI will not start it again by itself. " : "") + (a.tokenRevoked ? "Its token is revoked, so it cannot be started again. Its data stays." : `${MAY_RETURN} Its data stays.`), "Stop"))
-      await act(() => api.stopExternalApp(a.id, e.name), `${a.name} is stopped`, "The app was not stopped");
+      (e.state === "stopped" ? "It does not run now, and AspireUI will not start it again by itself. " : "") + (a.tokenRevoked ? "Its token is revoked, so nobody can start it again. Its data stays." : `${MAY_RETURN} Its data stays.`), "Stop"))
+      await act(() => api.stopExternalApp(a.id, e.name), `${a.name} is stopped`, "The app was not stopped", a.id + e.name);
   };
 
   return (
@@ -131,7 +136,7 @@ export function ExternalApps() {
                 <Table verticalSpacing="xs" fz="sm">
                   <Table.Thead>
                     <Table.Tr>
-                      <Table.Th>Name</Table.Th><Table.Th>Apps</Table.Th><Table.Th>Limits per app</Table.Th><Table.Th>Private origins</Table.Th>
+                      <Table.Th>Name</Table.Th><Table.Th>Apps</Table.Th><Table.Th><Tooltip label="live and preview have them each" withArrow><span>Limits per environment</span></Tooltip></Table.Th><Table.Th>Private origins</Table.Th>
                       <Table.Th>Docker host</Table.Th><Table.Th>Last used</Table.Th><Table.Th aria-label="Actions" />
                     </Table.Tr>
                   </Table.Thead>
@@ -159,7 +164,7 @@ export function ExternalApps() {
                         <Table.Td w={40}>
                           {!t.revokedAt && (
                             <Menu position="bottom-end" withArrow>
-                              <Menu.Target><ActionIcon variant="subtle" color="gray" aria-label={`Actions for the token ${t.name}`}><IconDots size={16} /></ActionIcon></Menu.Target>
+                              <Menu.Target><ActionIcon variant="subtle" color="gray" loading={busy.includes(t.id)} aria-label={`Actions for the token ${t.name}`}><IconDots size={16} /></ActionIcon></Menu.Target>
                               <Menu.Dropdown>
                                 <Menu.Item leftSection={<IconPencil size={14} />} onClick={() => setForm(t)}>Limits and private origins…</Menu.Item>
                                 <Menu.Divider />
@@ -176,7 +181,8 @@ export function ExternalApps() {
             )}
             {tokens.some(t => t.revokedAt) && (
               <Text size="xs" c="dimmed" mt="xs">
-                The apps of a revoked token go on running, but nobody reaches them through AspireUI any more. The token leaves this list with its last app.
+                The apps of a revoked token go on running, but no new request reaches them through AspireUI. A connection that was open goes on until it
+                ends or you stop the app. The token leaves this list with its last app.
               </Text>
             )}
           </Section>
@@ -228,14 +234,14 @@ export function ExternalApps() {
                         <Table.Td w={40}>
                           <Menu position="bottom-end" withArrow>
                             <Menu.Target>
-                              <ActionIcon variant="subtle" color="gray" aria-label={`Actions for ${a.name}${e ? ` (${e.name})` : ""}`}><IconDots size={16} /></ActionIcon>
+                              <ActionIcon variant="subtle" color="gray" loading={busy.includes(a.id + (e?.name ?? ""))} aria-label={`Actions for ${a.name}${e ? ` (${e.name})` : ""}`}><IconDots size={16} /></ActionIcon>
                             </Menu.Target>
                             <Menu.Dropdown>
                               {e && !a.hostGone && <>
                                 <Menu.Item leftSection={<IconFileText size={14} />} onClick={() => setLogsOf({ app: a, environment: e.name })}>Logs</Menu.Item>
                                 {(e.state === "stopped" || e.state === "failed") && (
                                   <Menu.Item leftSection={<IconPlayerPlay size={14} />} disabled={a.tokenRevoked}
-                                    onClick={() => act(() => api.startExternalApp(a.id, e.name), `${a.name} is starting`, "The app was not started")}>Start</Menu.Item>
+                                    onClick={() => act(() => api.startExternalApp(a.id, e.name), `${a.name} is starting`, "The app was not started", a.id + e.name)}>Start</Menu.Item>
                                 )}
                                 {(e.state !== "stopped" || e.wanted) && <Menu.Item leftSection={<IconPlayerStop size={14} />} onClick={() => stop(a, e)}>Stop…</Menu.Item>}
                                 <Menu.Divider />
@@ -258,22 +264,7 @@ export function ExternalApps() {
 
       {form && <TokenForm token={form === "new" ? null : form} targets={targets} onClose={() => setForm(null)}
         onSaved={made => { setForm(null); if (made) setSecret(made); load(); }} />}
-      {/* Its only copy in the page: gone when the dialog closes. */}
-      <Modal opened={!!secret} onClose={() => setSecret(null)} title={`The token "${secret?.name}"`} centered size="lg" closeOnClickOutside={false} closeOnEscape={false}>
-        <MStack gap="md">
-          <Alert color="yellow" variant="light" icon={<IconAlertTriangle size={16} />}>Copy it now. It cannot be shown again.</Alert>
-          <Code block style={{ whiteSpace: "pre-wrap", wordBreak: "break-all" }}>{secret?.value}</Code>
-          <Text size="sm" c="dimmed">The application sends it in the header <Code>X-AspireUI-Token</Code>.</Text>
-          <Group justify="flex-end">
-            <CopyButton value={secret?.value ?? ""}>
-              {({ copied, copy }) => (
-                <Button variant="light" leftSection={copied ? <IconCheck size={16} /> : <IconCopy size={16} />} onClick={copy}>{copied ? "Copied" : "Copy"}</Button>
-              )}
-            </CopyButton>
-            <Button onClick={() => setSecret(null)}>Done</Button>
-          </Group>
-        </MStack>
-      </Modal>
+      {secret && <NewSecret name={secret.name} value={secret.value} onClose={() => setSecret(null)} />}
       {removing && <RemoveApp app={removing} onClose={() => setRemoving(null)} onRemoved={() => { setRemoving(null); load(); }} />}
       {logsOf && <Logs app={logsOf.app} environment={logsOf.environment} onClose={() => setLogsOf(null)} />}
     </PageShell>
@@ -298,6 +289,34 @@ function State({ e }: { e: ExternalEnvironmentInfo }) {
         </Group>
       )}
     </>
+  );
+}
+
+// Its only copy in the page: gone when the dialog closes.
+function NewSecret({ name, value, onClose }: { name: string; value: string; onClose: () => void }) {
+  const [copied, setCopied] = useState<"yes" | "no" | null>(null);
+  const text = useRef<HTMLElement>(null);
+  // Browsers have a clipboard for pages over https and on this computer only. Without one the text is selected, for Ctrl+C.
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(value); setCopied("yes"); }
+    catch {
+      if (text.current) window.getSelection()?.selectAllChildren(text.current);
+      setCopied("no");
+    }
+  };
+  return (
+    <Modal opened onClose={onClose} title={`The token "${name}"`} centered size="lg" closeOnClickOutside={false} closeOnEscape={false}>
+      <MStack gap="md">
+        <Alert color="yellow" variant="light" icon={<IconAlertTriangle size={16} />}>Copy it now. It cannot be shown again.</Alert>
+        <Code block ref={text} style={{ whiteSpace: "pre-wrap", wordBreak: "break-all" }}>{value}</Code>
+        {copied === "no" && <Text size="sm" role="status">The browser does not let this page copy. The token is selected: press Ctrl+C.</Text>}
+        <Text size="sm" c="dimmed">The application sends it in the header <Code>X-AspireUI-Token</Code>.</Text>
+        <Group justify="flex-end">
+          <Button variant="light" leftSection={copied === "yes" ? <IconCheck size={16} /> : <IconCopy size={16} />} onClick={copy}>{copied === "yes" ? "Copied" : "Copy"}</Button>
+          <Button onClick={onClose}>Done</Button>
+        </Group>
+      </MStack>
+    </Modal>
   );
 }
 
@@ -343,6 +362,7 @@ function TokenForm({ token, targets, onClose, onSaved }: {
               value={limits[l.key]} onChange={v => setLimits(old => ({ ...old, [l.key]: v }))} />
           ))}
         </SimpleGrid>
+        <Text size="xs" c="dimmed">CPUs, memory, processes and data count for each environment of an app: with a preview it can use twice as much.</Text>
         {token && (
           <Text size="xs" c="dimmed">
             Lower limits count from the next deploy or start of an app, or from the next build. The data limit is the exception: it counts

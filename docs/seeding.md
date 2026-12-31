@@ -270,8 +270,8 @@ note goes with the next measurement that succeeds. For apps you do not trust, us
 
 ##### After a restart of AspireUI
 
-Apps go on while AspireUI is restarted. Afterwards it starts what was running or was meant to and does not run any more, one
-app after the other on each Docker host. Right before each start it asks that host whether the app still does not run; without
+Apps go on while AspireUI is restarted. Afterwards it starts what was wanted when it began and does not run any more, one
+app after the other on each Docker host, also those of a revoked token. What stops running later is up to Docker, which restarts an app that ended by itself. Right before each start it asks that host whether the app still does not run; without
 an answer it does not start it. A start that fails is tried again after 1, 2, 4 minutes and so on, up to once an hour. What
 was stopped, by hand or for its data, is not started.
 
@@ -343,6 +343,8 @@ An administrator can also change them on the page **External apps**. When an ori
 The gateway has a quarter of a CPU, 64 MB of memory and 512 connections, both directions together.
 
 #### Sending requests to an app
+
+When a token is revoked, new requests are refused at once. WebSockets and answers that are open go on until one side ends them, or the app is stopped.
 
 The gateway publishes a port on the Docker host. It answers `403` to every request without the key of that environment,
 which AspireUI made and never shows. The way in is the proxy route:

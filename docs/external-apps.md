@@ -68,7 +68,8 @@ the apps.
 
 ### Limits
 
-Every limit but the number of apps counts for each single app, not for all of them together. 20 apps with 512 MB can ask for 10 GB.
+Every limit but the number of apps counts for each single app, not for all of them together, and mostly for `live` and `preview` separately. So 20 apps with
+512 MB can ask for 20 GB when all of them have a preview.
 
 | Limit | Default | Holds for |
 | --- | --- | --- |
@@ -91,8 +92,10 @@ description of the network. When you take an origin away, an app that runs keeps
 ### Revoking
 
 A revoked token locks the application out at once. **Its apps go on running**, but nobody reaches them through AspireUI any
-more, because every request to an app passes with that token. The token and its apps stay on the page, marked **Revoked**. You can stop and
-remove them there, and you are the only one who can. They cannot be started again. The token leaves the page with its last app.
+more, because every request to an app passes with that token. What is open at that moment, a WebSocket or a long download, goes on until one side ends it; stop
+the app to end it now. The token and its apps stay on the page, marked **Revoked**. You can stop and
+remove them there, and you are the only one who can. Nobody can start them again there, but AspireUI does it by itself when it was restarted and an app
+that should run does not; one that you stopped stays stopped. The token leaves the page with its last app.
 
 Revoking cannot be undone on the page. So if you only want an app to stop, stop the app.
 
