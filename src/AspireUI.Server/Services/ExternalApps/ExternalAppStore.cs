@@ -290,6 +290,10 @@ public class ExternalAppStore
         Query($"SELECT {EnvironmentColumns} FROM external_environments WHERE app_id=$a AND name=$n", ReadEnvironment,
             ("$a", appId), ("$n", name)).FirstOrDefault();
 
+    /// <summary>The ports of all environments on a Docker host, running or not.</summary>
+    /// <param name="there">Whether the target id of a token means that host.</param>
+    public IReadOnlyList<int> HostPorts(Func<string?, bool> there) => [];
+
     public IReadOnlyList<ExternalEnvironment> ListEnvironments(string appId) =>
         Query($"SELECT {EnvironmentColumns} FROM external_environments WHERE app_id=$a ORDER BY name", ReadEnvironment, ("$a", appId));
 

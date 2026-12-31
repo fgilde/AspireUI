@@ -219,6 +219,27 @@ public class SeederTests
         finally { Console.SetError(error); }
     }
 
+    // The application only sees that its token does not work; the reason has to be somewhere.
+    [Theory]
+    [InlineData("""{ "name": "one", "token": "0123456789-0123456789-012345678" }""", "'one'", "at least 32 characters")]
+    [InlineData("""{ "name": "one" }""", "'one'", "has no value")]
+    [InlineData("""{ "token": "VALUE" }""", "''", "has no name")]
+    [InlineData("""{ "name": "one", "token": "VALUE", "limits": { "cpus": 0.001 } }""", "'one'", "cpus 0.01 or more")]
+    [InlineData("""{ "name": "one", "token": "VALUE", "limits": { "memoryMb": 5 } }""", "'one'", "memoryMb 6 or more")]
+    [InlineData("""{ "name": "one", "token": "OTHER" }, { "name": "One", "token": "VALUE" }""", "'One'", "only the last one counts")]
+    [InlineData("""{ "name": "one", "token": "VALUE" }, { "name": "two", "token": "VALUE" }""", "'two'", "already the one of the token 'one'")]
+    public void A_seeded_token_that_is_dropped_is_named_with_the_rule_it_broke(string entries, string name, string rule)
+    {
+        var (_, seed) = External();
+        var (error, said) = (Console.Error, new StringWriter());
+        Console.SetError(TextWriter.Synchronized(said));
+        try { seed(new() { ["ASPIREUI_SEED"] = $$"""{ "externalTokens": [{{entries.Replace("VALUE", ValueA).Replace("OTHER", ValueB)}}] }""" }); }
+        finally { Console.SetError(error); }
+
+        Assert.Contains(said.ToString().Split('\n'), l => l.Contains("external apps token " + name) && l.Contains(rule));
+        foreach (var secret in new[] { ValueA, ValueB, "0123456789-0123456789" }) Assert.DoesNotContain(secret, said.ToString());
+    }
+
     [Fact]
     public void Two_values_for_one_name_do_not_undo_a_revocation()
     {

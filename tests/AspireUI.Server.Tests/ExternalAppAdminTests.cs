@@ -442,22 +442,27 @@ public class ExternalAppAdminTests(ExternalAppFactory f) : IClassFixture<Externa
         Store.DeleteToken(token.Id);   // its app runs on
         var before = Store.GetEnvironment(app.Id, "live");
 
-        async Task<string> Refused()
+        async Task<string> Refused(Func<Task<HttpResponseMessage>>? what = null)
         {
-            var answer = await admin.DeleteAsync("/api/targets/" + box);
+            var answer = await (what ?? (() => admin.DeleteAsync("/api/targets/" + box)))();
             Assert.Equal(HttpStatusCode.Conflict, answer.StatusCode);
             return (await answer.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("message").GetString()!;
         }
+        // To destroy its machine or to put another one in its place takes the host away too; a new name does not.
+        Task<HttpResponseMessage> Put(object body) => admin.PutAsJsonAsync("/api/targets/" + box, body);
+        Assert.StartsWith("3 external app(s) are on this target: ", await Refused(() => admin.PostAsync($"/api/targets/{box}/destroy-machine", null)));
+        Assert.StartsWith("3 external app(s) are on this target: ", await Refused(() => Put(new { dockerHost = "tcp://127.0.0.2:9" })));
+        Assert.Equal("tcp://127.0.0.1:9", Hosts.Get(box)!.DockerHost);
+        Assert.Equal(HttpStatusCode.OK, (await Put(new { name = "Box 2", dockerHost = "tcp://127.0.0.1:9" })).StatusCode);
         Assert.Equal("3 external app(s) are on this target: 2 of the token \"billing\", 1 of the token \"orders\" — remove them first on the page External apps", await Refused());
         Assert.NotNull(Hosts.Get(box));
         Assert.Equal(before!.State, Store.GetEnvironment(app.Id, "live")!.State);
 
-        // A token that chose no host has its apps on the default one.
-        var (_, onDefault, _, _) = await Running();
+        // A token that chose no host has its apps on this machine, also when another one is the default.
+        await Running();
         Hosts.SetDefault(box);
-        try { Assert.Matches(@"\A\d+ external app\(s\)", await Refused()); }
+        try { Assert.StartsWith("3 external app(s)", await Refused()); }
         finally { Hosts.SetDefault(DeployTarget.LocalId); }
-        Assert.NotNull(Store.FindApp(onDefault.Id));
 
         // Tokens without an app keep no host.
         foreach (var one in Store.ListApps(token.Id).Concat(Store.ListApps(other.Id)).ToList()) Store.DeleteApp(one.Id);

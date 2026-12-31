@@ -124,6 +124,46 @@ public class ExternalAppStoreTests
         Assert.DoesNotContain("plain-gateway-key", Raw(db));
     }
 
+    // Another application may ask for the list every few seconds.
+    [Fact]
+    public void A_list_of_builds_reads_no_log()
+    {
+        var (store, _) = Fresh();
+        var app = App(Token(store).Id);
+        store.SaveApp(app);
+        for (var i = 0; i < 40; i++) store.SaveBuild(new(app.Id, i.ToString("x64"), "succeeded", new string('x', 200 * 1024), "image", null, $"at {i:00}", "now"));
+        store.ListBuilds(app.Id);
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var builds = store.ListBuilds(app.Id);
+        var read = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(40, builds.Count);
+        Assert.Equal(("at 39", "image"), (builds[0].CreatedAt, builds[0].Image));
+        Assert.InRange(read, 0, 1024 * 1024);
+    }
+
+    // Apps could be made under such a token and never be deployed.
+    [Theory]
+    [InlineData(0.009, 512, 1)]
+    [InlineData(0.5, 5, 1)]
+    [InlineData(0.5, 512, 0)]
+    public void Limits_no_app_could_run_under_are_refused(double cpus, int memoryMb, int dataMb)
+    {
+        var (store, _) = Fresh();
+        var token = Token(store);
+        var limits = new ExternalAppLimits(Cpus: cpus, MemoryMb: memoryMb, DataMb: dataMb);
+
+        foreach (var what in new Action[]
+        {
+            () => store.CreateToken("new", limits, [], null), () => store.SaveToken(token with { Limits = limits }),
+            () => store.SeedToken("seeded", new string('v', 40), limits, [], null),
+        })
+            Assert.Contains("cpus 0.01 or more, memoryMb 6 or more", Assert.Throws<ArgumentException>(what).Message);
+
+        Assert.Equal(new ExternalAppLimits(), Assert.Single(store.ListTokens()).Limits);
+    }
+
     [Fact]
     public void An_environment_needs_its_app()
     {

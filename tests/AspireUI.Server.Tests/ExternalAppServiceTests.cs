@@ -442,6 +442,100 @@ public class ExternalAppServiceTests
             [Stack(null, 20002, 20003), Stack("box", 20004), Stack(null) with { Ports = null }]));
     }
 
+    // A stopped app publishes nothing, and its port is still its own.
+    [Fact]
+    public async Task A_stack_does_not_get_the_port_of_an_app_that_is_stopped()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        var port = (await bench.Deployed(app, 'a')).HostPort;
+        await Bench.Once(() => { bench.Service.Stop(app, "live"); return Task.FromResult(0); });
+        var stacks = new DeploymentStore(":memory:");
+        var hosting = new HostingService(stacks, new PublishService(new CodeGenService()), new DeployService(), externalApps: bench.Store);
+
+        Assert.Contains(port, hosting.PortsOfOthers("dep1", Bench.Target));
+
+        // The port is taken on its own Docker host, also when its token is revoked, and on no other.
+        bench.Store.DeleteToken(bench.Token.Id);
+        Assert.Equal([port], bench.Store.HostPorts(id => id is null));
+        Assert.Empty(bench.Store.HostPorts(id => id == "box"));
+    }
+
+    // A stack, or anything else on that host, may have taken it while the app was stopped.
+    [Theory]
+    [InlineData("Error response from daemon: driver failed programming external connectivity: Bind for 0.0.0.0:20000 failed: port is already allocated")]
+    [InlineData("Error response from daemon: failed to bind host port for 0.0.0.0:20000: address already in use")]
+    [InlineData("Error response from daemon: Ports are not available: exposing port TCP 0.0.0.0:20000: listen tcp 0.0.0.0:20000: bind")]
+    public async Task A_port_that_was_taken_meanwhile_is_replaced(string said)
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        var before = (await bench.Deployed(app, 'a')).HostPort;
+        await Bench.Once(() => { bench.Service.Stop(app, "live"); return Task.FromResult(0); });
+        var ups = 0;
+        bench.Before = (argv, _) =>
+        {
+            if (!argv.Contains("up")) return;
+            if (++ups <= 2) bench.Answers["compose up"] = new(false, said); else bench.Answers.TryRemove("compose up", out _);
+        };
+
+        await Bench.Once(() => { bench.Service.Start(app, "live"); return Task.FromResult(0); });
+        var row = await bench.Settled(app);
+
+        Assert.Equal(("running", null, 3), (row.State, row.Reason, ups));
+        Assert.NotEqual(before, row.HostPort);
+        Assert.Contains($"ports: [\"{row.HostPort}:", bench.Up.Last());
+
+        // The version it goes back to has the new one too.
+        (ups, bench.Answering) = (1, revision => revision == Revision('a'));
+        var back = await bench.Deployed(app, 'b');
+        Assert.Equal(("failed", Revision('a')), (back.State, back.Revision));
+        Assert.NotEqual(row.HostPort, back.HostPort);
+        Assert.Contains($"ports: [\"{back.HostPort}:", bench.Up.Last());
+        Assert.DoesNotContain("could not be started again", back.Reason);
+    }
+
+    [Fact]
+    public async Task A_host_that_refuses_every_port_is_not_asked_for_ever()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        bench.Answers["compose up"] = new(false, "port is already allocated");
+
+        Assert.Equal(("failed", "It could not be started on the Docker host."), (await bench.Deployed(app, 'a')) is var row ? (row.State, row.Reason) : default);
+
+        Assert.InRange(bench.Lines.Count(l => l.Contains(" up ")), 2, 10);
+    }
+
+    // "docker image prune -a" takes every image that no container uses.
+    [Fact]
+    public async Task An_image_that_is_gone_from_the_host_can_be_built_again()
+    {
+        const string gone = "The image is gone from the Docker host. Build it again.";
+        using var bench = new Bench();
+        var app = bench.App();
+        await bench.Deployed(app, 'a');
+        bench.Before = (argv, _) => { if (argv.Contains("up")) bench.Answers["compose up"] = new(false, "Error response from daemon: No such image"); };
+
+        // Not because the start failed: docker has to say that it has no such image.
+        foreach (var other in new DeployResult[] { new(true, "[]"), new(false, "Cannot connect to the Docker daemon") })
+        {
+            bench.Answers["image inspect"] = other;
+            Assert.Equal("It could not be started on the Docker host.", (await bench.Deployed(app, 'b')).Reason!.Split('\n')[0]);
+            Assert.Equal("succeeded", bench.Store.GetBuild(app.Id, Revision('b'))!.State);
+        }
+
+        bench.Answers["image inspect"] = new(false, $"Error response from daemon: No such image: axtest-{app.Id[..12]}:{Revision('b')}");
+        Assert.StartsWith(gone, (await bench.Deployed(app, 'b')).Reason);
+        Assert.Equal(("failed", gone), bench.Store.GetBuild(app.Id, Revision('b')) is { } build ? (build.State, build.Error) : default);
+        var refused = await Assert.ThrowsAsync<ExternalAppRefused>(() => bench.Deployed(app, 'b'));
+        Assert.Equal((422, gone), (refused.Status, refused.Message));
+
+        // The same revision may be sent again.
+        var folder = Directory.CreateDirectory(Path.Combine(bench.Root, "upload")).FullName;
+        Assert.Equal("queued", bench.Builder.Enqueue(app, bench.Token, Revision('b'), folder)!.State);
+    }
+
     [Fact]
     public void Each_bound_of_a_deploy_holds_at_the_number_itself()
     {
