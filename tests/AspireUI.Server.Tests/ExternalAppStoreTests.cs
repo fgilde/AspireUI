@@ -137,7 +137,7 @@ public class ExternalAppStoreTests
         store.SaveApp(two);
         string? Of(ExternalApp app, string environment, bool made, ExternalAppStore? of = null, params string[] avoid)
         {
-            var subnets = (of ?? store).Subnets(app.Id, [environment + "-inner", environment + "-outer"], [.. avoid.Select(IPNetwork.Parse)], out var isNew);
+            var subnets = (of ?? store).Subnets(app.Id, [environment + "-inner", environment + "-outer"], [.. avoid.Select(a => IPNetwork.Parse(a))], out var isNew);
             if (subnets is not null) Assert.Equal(made, isNew);
             return subnets is null ? null : string.Join(' ', subnets);
         }
