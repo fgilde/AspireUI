@@ -16,9 +16,25 @@ public class ExternalAppSweepTests
         public override DateTimeOffset GetUtcNow() => Now;
     }
 
-    private static ExternalAppSweep Sweep(Bench bench, Clock? clock = null, bool ready = true, Func<string?, DeployTarget?>? targets = null) =>
-        new(bench.Store, bench.Service, targets ?? (_ => Bench.Target), bench.Docker, _ => Task.FromResult(new ExternalProbeResult(ready, ready ? null : "no")),
-            "axtest-probe-", clock ?? new Clock(), bench.Log.Enqueue);
+    private static ExternalAppSweep Sweep(Bench bench, Clock? clock = null, bool ready = true, Func<string?, DeployTarget?>? targets = null, ExternalDocker? docker = null,
+        TimeSpan? every = null, Func<Task<ExternalProbeResult>>? probe = null) =>
+        new(bench.Store, bench.Service, targets ?? (_ => Bench.Target), docker ?? bench.Docker, _ => probe?.Invoke() ?? Task.FromResult(new ExternalProbeResult(ready, ready ? null : "no")),
+            "axtest-probe-", clock ?? new Clock(), bench.Log.Enqueue, every);
+
+    private static async Task Until(Func<bool> what)
+    {
+        for (var i = 0; i < 1000 && !what(); i++) await Task.Delay(20);
+        Assert.True(what());
+    }
+
+    private static void Sql(Bench bench, string sql)
+    {
+        using var db = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Path.Combine(bench.Root, "t.db")}");
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
+    }
 
     private static string Project(ExternalApp app, string environment = "live") => $"axtest-{app.Id[..12]}-{environment}";
 
@@ -181,7 +197,8 @@ public class ExternalAppSweepTests
         Assert.StartsWith("Not asked since", Row(bench, app).Reason);
     }
 
-    // A deploy says itself what becomes of it, and the reason of a failure is what its author needs.
+    // A deploy says itself what becomes of it, and the reason of a failure is what its author needs, also when the version
+    // before it runs and the state says so.
     [Fact]
     public async Task What_a_deploy_said_is_not_written_over()
     {
@@ -190,9 +207,14 @@ public class ExternalAppSweepTests
         Saved(bench, app, state: "deploying", checkedAt: null);
         Saved(bench, app, "preview", "failed", reason: "It did not answer.");
         Ps(bench, Both(app), Both(app, "preview"));
-        await Sweep(bench).Look();
-        Assert.Equal("deploying", Row(bench, app).State);
-        Assert.Equal(("failed", "It did not answer.", "then"), Row(bench, app, "preview") is var row ? (row.State, row.Reason, row.CheckedAt) : default);
+        var sweep = Sweep(bench);
+        for (var i = 0; i < 2; i++)
+        {
+            await sweep.Look();
+            Assert.Equal("deploying", Row(bench, app).State);
+            Assert.Equal(("running", "It did not answer."), Row(bench, app, "preview") is var row ? (row.State, row.Reason) : default);
+            Assert.NotEqual("then", Row(bench, app, "preview").CheckedAt);
+        }
 
         // What happened after the question was asked counts more than the answer.
         var other = bench.App("other");
@@ -203,7 +225,119 @@ public class ExternalAppSweepTests
         Assert.Equal(("running", "later"), Row(bench, other) is var raced ? (raced.State, raced.CheckedAt) : default);
     }
 
+    [Theory]
+    [InlineData("exited", "Exited (1) 1 minute ago", true)]
+    [InlineData("restarting", "Restarting (1) 5 seconds ago", true)]
+    [InlineData("paused", "Up 5 minutes (Paused)", true)]
+    [InlineData("running", "Up 5 minutes", false)]   // and does not answer
+    public async Task What_failed_and_is_not_well_stays_failed(string state, string status, bool answers)
+    {
+        using var bench = new Bench { Answering = _ => answers };
+        var app = bench.App();
+        Saved(bench, app, state: "failed", reason: "why");
+        Ps(bench, Both(app, state: state, status: status));
+        await Sweep(bench).Look();
+        Assert.Equal(("failed", "why", "then"), Row(bench, app) is var row ? (row.State, row.Reason, row.CheckedAt) : default);
+    }
+
+    [Fact]
+    public async Task A_version_that_was_brought_back_runs_and_the_reason_of_the_failed_deploy_stays_until_the_next_one()
+    {
+        using var bench = new Bench();
+        var app = bench.App(revisions: "abc");
+        await bench.Deployed(app, 'a');
+        bench.Answering = revision => revision != Revision('b');
+        var failed = await bench.Deployed(app, 'b');
+        Assert.Equal("failed", failed.State);
+        await Task.Delay(100);   // the deploy lets go
+        Ps(bench, Both(app));
+        await Sweep(bench).Look();
+        Assert.Equal(("running", failed.Reason, Revision('a')), Row(bench, app) is var row ? (row.State, row.Reason, row.Revision) : default);
+        Assert.Equal(("running", null, Revision('c')), await bench.Deployed(app, 'c') is var next ? (next.State, next.Reason, next.Revision) : default);
+    }
+
+    // A stop that somebody asked for is nothing Docker says, and the one that waits for its app is not asked for it.
+    [Fact]
+    public async Task What_a_look_saw_is_not_written_while_something_is_done_with_the_environment()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        Saved(bench, app, wanted: false);
+        Saved(bench, app, "preview", wanted: false);
+        var during = new List<string>();
+        void Look(string environment)
+        {
+            bench.Service.Saw(Row(bench, app, environment), "unhealthy", "seen", "then");
+            during.Add($"{environment} {Row(bench, app, environment).State}");
+        }
+        bench.Before = (argv, _) => { if (argv.Contains("stop")) Look("live"); };
+        bench.Service.Stop(app, "live");
+        Assert.Equal(["live running"], during);
+        Saved(bench, app, wanted: false);
+        // The whole app goes, one environment after the other: nothing is done with the second one yet.
+        bench.Before = (argv, _) => { if (argv.Contains("down") && argv.Contains(Project(app, "preview"))) Look("live"); };
+        bench.Service.Remove(app, null, data: false);
+        Assert.Equal(["live running", "live running"], during);
+    }
+
+    [Fact]
+    public async Task A_container_of_another_app_under_the_same_name_says_nothing_about_this_one()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        Saved(bench, app);
+        Ps(bench, Both(app).Replace(app.Id, app.Id[..12] + new string('0', 20)));
+        await Sweep(bench).Look();
+        Assert.Equal("stopped", Row(bench, app).State);
+    }
+
+    [Fact]
+    public async Task A_stopped_app_that_should_run_says_so_again_when_the_host_is_back()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        Saved(bench, app);
+        Ps(bench);
+        var sweep = Sweep(bench);
+        await sweep.Look();
+        const string notRunning = "It does not run on the Docker host.";
+        Assert.Equal(("stopped", notRunning), Row(bench, app) is var row ? (row.State, row.Reason) : default);
+        bench.Answers["ps "] = new(false, "no");
+        await sweep.Look();
+        Assert.StartsWith("Not asked since ", Row(bench, app).Reason);
+        Ps(bench);
+        await sweep.Look();
+        Assert.Equal(("stopped", notRunning), Row(bench, app) is var again ? (again.State, again.Reason) : default);
+    }
+
     // ---- the data limit
+
+    // A new container starts a new count, and what is written about the old one is no longer true of it.
+    [Fact]
+    public async Task Failed_measurements_of_an_environment_that_was_removed_do_not_count_for_the_next_one()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        Saved(bench, app);
+        Ps(bench, Both(app));
+        Size(bench, app, new(false, "no"));
+        var clock = new Clock();
+        var sweep = Sweep(bench, clock);
+        async Task Turn() { clock.Now += TimeSpan.FromMinutes(5); await sweep.Look(); await sweep.Measure(); }
+        for (var i = 0; i < 3; i++) await Turn();
+        Assert.NotNull(Row(bench, app).Note);
+        Assert.Single(bench.Log);
+
+        bench.Service.Remove(app, "live", data: true);
+        await bench.Deployed(app, 'a');
+        await Task.Delay(100);
+        Ps(bench, Both(app, created: "2026-02-02 10:00:00 +0100 CET"));
+        for (var i = 0; i < 2; i++) await Turn();
+        Assert.Null(Row(bench, app).Note);
+        await Turn();
+        Assert.Equal($"Its data could not be measured since {clock.Now.AddMinutes(-10).UtcDateTime:yyyy-MM-dd HH:mm:ss} UTC.", Row(bench, app).Note);
+        Assert.Equal(2, bench.Log.Count);
+    }
 
     [Theory]
     [InlineData(null, 10)]   // the token's
@@ -237,7 +371,7 @@ public class ExternalAppSweepTests
         void Refused(Action what)
         {
             var refused = Assert.Throws<ExternalAppRefused>(what);
-            Assert.Equal((409, "external.limit", reason), (refused.Status, refused.Code, refused.Message));
+            Assert.Equal((409, "external.data_limit", reason), (refused.Status, refused.Code, refused.Message));
         }
         void Deploy(char revision, int? mb) => bench.Service.DeployAsync(bench.Store.FindToken(bench.Token.Id)!, app, "live",
             ExternalAppComposeTests.Deploy() with { Revision = Revision(revision), DataMb = mb }, default).GetAwaiter().GetResult();
@@ -462,7 +596,8 @@ public class ExternalAppSweepTests
 
         Assert.Equal((3, 1), (bench.Up.Count, most));
         Assert.All(apps.Take(3), a => Assert.Equal("running", Row(bench, a).State));
-        Assert.Equal(["stopped", "stopped", "failed"], apps.Skip(4).Select(a => Row(bench, a).State));
+        Assert.Equal(["stopped", "stopped", "running"], apps.Skip(4).Select(a => Row(bench, a).State));
+        Assert.Equal("It did not answer.", Row(bench, apps[6]).Reason);
         // Once: what ends later was ended by somebody.
         Ps(bench);
         await sweep.Look();
@@ -645,6 +780,125 @@ public class ExternalAppSweepTests
         await sweep.Look();
         await sweep.StartAgain();
         Assert.Equal(2, Tries());
+        // It runs, and what failed before is still there to be read.
+        Assert.Equal(("running", "It could not be started on the Docker host."), Row(bench, app) is var row ? (row.State, row.Reason) : default);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]   // the first start fails too, the second one works
+    public async Task A_deploy_that_was_cut_off_goes_back_to_the_version_that_answered(bool works)
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        await bench.Deployed(app, 'a', env: new() { ["V"] = "of-a" });
+        await Task.Delay(100);
+        var good = Row(bench, app);
+        bench.Store.SaveEnvironment(good with { Spec = good.Spec with { Revision = Revision('b') }, State = "deploying", CheckedAt = null, Good = new(good.Spec, good.CheckedAt!) });
+        var service = bench.New();
+        service.Recover();
+        Ps(bench, Both(app).Split('\n')[0]);   // the new version, that nobody has seen answer
+        if (!works) bench.Answers["compose up"] = new(false, "no");
+        var clock = new Clock();
+        var sweep = new ExternalAppSweep(bench.Store, service, _ => Bench.Target, bench.Docker, _ => Task.FromResult(new ExternalProbeResult(true, null)), "axtest-probe-", clock, bench.Log.Enqueue);
+        await sweep.Look();
+        await sweep.StartAgain();
+
+        const string back = "A restart of AspireUI cut the deployment off. The version before it was started again. Deploy again for the new one.";
+        if (!works)
+        {
+            Assert.Equal(("failed", "It could not be started on the Docker host.\n" + back, Revision('a')), Row(bench, app) is var no ? (no.State, no.Reason, no.Spec.Revision) : default);
+            bench.Answers.TryRemove("compose up", out _);
+            clock.Now += TimeSpan.FromMinutes(2);
+            await sweep.Look();
+            await sweep.StartAgain();
+        }
+        void IsBack() => Assert.Equal(("running", back, Revision('a'), Revision('a'), null), Row(bench, app) is var row ? (row.State, row.Reason, row.Revision, row.Spec.Revision, row.Good) : default);
+        IsBack();
+        Assert.Equal(2, bench.Up.Count);
+        Assert.Contains("\"V\": \"of-a\"", bench.Up.Last());
+        Assert.Contains(Revision('a'), bench.Up.Last());
+        Assert.All(bench.Lines.Where(l => l.Contains(" up ")), l => Assert.Contains("--force-recreate", l));
+        Ps(bench, Both(app));
+        await sweep.Look();
+        IsBack();   // also after a look
+    }
+
+    [Fact]
+    public async Task A_first_deploy_that_was_cut_off_is_started_as_it_is()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        Saved(bench, app, state: "deploying", checkedAt: null);
+        bench.Service.Recover();
+        Ps(bench);
+        var sweep = Sweep(bench);
+        await sweep.Look();
+        await sweep.StartAgain();
+        Assert.Equal(("running", null, Revision('a')), Row(bench, app) is var row ? (row.State, row.Reason, row.Revision) : default);
+        Assert.Single(bench.Up);
+    }
+
+    [Fact]
+    public async Task An_app_that_answered_while_docker_was_asked_is_not_made_again()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        Saved(bench, app);
+        PsThen(bench, "", new(true, ""));
+        var clock = new Clock();
+        bench.Before = (argv, _) =>
+        {
+            if (argv[0] != "ps" || !argv.Contains("label=aspireui.external")) return;
+            clock.Now += TimeSpan.FromSeconds(5);
+            bench.Store.SetState(app.Id, "live", "running", null, clock.Now.UtcDateTime.ToString("O"));
+            clock.Now += TimeSpan.FromSeconds(5);
+        };
+        var sweep = Sweep(bench, clock);
+        await sweep.Look();
+        await sweep.StartAgain();
+        Assert.Empty(bench.Up);
+    }
+
+    // Paused is what somebody chose, and what docker restarts is docker's to start.
+    [Theory]
+    [InlineData("paused", "Up 5 minutes (Paused)", "app is paused on the Docker host.", false)]
+    [InlineData("paused", "Up 5 minutes (Paused)", "app is paused on the Docker host.", true)]
+    [InlineData("restarting", "Restarting (1) 5 seconds ago", "app keeps restarting.", false)]
+    public async Task What_somebody_may_have_chosen_is_not_made_anew(string state, string status, string reason, bool sinceTheLook)
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        Saved(bench, app);
+        var parts = Both(app, state: state, status: status);
+        if (sinceTheLook) PsThen(bench, "", new(true, parts)); else Ps(bench, parts.Split('\n')[0]);   // the gateway is not even there
+        var sweep = Sweep(bench);
+        await sweep.Look();
+        await sweep.StartAgain();
+        Assert.Equal(("unhealthy", reason, true), Row(bench, app) is var row ? (row.State, row.Reason, row.Wanted) : default);
+        Assert.Contains($"its app is {state}", Assert.Single(bench.Log));
+        // Whoever ends it now has chosen that too.
+        Ps(bench);
+        await sweep.Look();
+        await sweep.StartAgain();
+        Assert.DoesNotContain(bench.Lines, l => l.StartsWith("compose"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_app_that_runs_goes_on_when_only_its_gateway_is_started(bool answers)
+    {
+        using var bench = new Bench { Answering = _ => answers };
+        var app = bench.App();
+        Saved(bench, app);
+        Ps(bench, Both(app).Split('\n')[0], Both(app, state: "exited", status: "Exited (0) 1 hour ago").Split('\n')[1]);
+        var sweep = Sweep(bench);
+        await sweep.Look();
+        await sweep.StartAgain();
+        Assert.Equal($"compose {Project(app)} up --detach --no-recreate --no-build --quiet-pull", Assert.Single(bench.Lines, l => l.Contains(" up ")));
+        Assert.DoesNotContain(bench.Lines, l => l.Contains(" stop"));
+        Assert.Equal(answers ? "running" : "failed", Row(bench, app).State);
     }
 
     // The second guard, in the service itself, whatever the one who asks believes.
@@ -655,7 +909,7 @@ public class ExternalAppSweepTests
         var app = bench.App();
         var look = DateTimeOffset.UtcNow.AddMinutes(-1);
         await bench.Deployed(app, 'a');
-        Task? Again(DateTimeOffset looked) => bench.Service.StartAgain(app, "live", looked, _ => true);
+        Task? Again(DateTimeOffset looked) => bench.Service.StartAgain(app, "live", looked, _ => ExternalStart.Anew);
         await Task.Delay(200);   // the deploy lets go
         Assert.Null(Again(look));
         Assert.Single(bench.Up);
@@ -699,6 +953,158 @@ public class ExternalAppSweepTests
         }
         finally { await sweep.StopAsync(default); }
         await bench.Settled(app);
+    }
+
+    private static readonly TimeSpan Fast = TimeSpan.FromMilliseconds(20);
+
+    [Fact]
+    public async Task The_clock_measures_and_tidies_up_by_itself_and_again()
+    {
+        using var bench = new Bench();
+        var (app, gone) = (bench.App("one"), bench.App("two"));
+        Saved(bench, app);
+        bench.Store.DeleteApp(gone.Id);
+        Ps(bench, Both(app), Both(gone));
+        Size(bench, app, new(true, "1\t/data"));
+        using var sweep = Sweep(bench, new Clock { Now = DateTimeOffset.UtcNow.AddMinutes(11) }, every: Fast);
+        await sweep.StartAsync(default);
+        try
+        {
+            await Until(() => bench.Lines.Count(l => l.StartsWith($"run --rm --name {Project(app)}-size")) >= 2
+                && bench.Lines.Count(l => l.StartsWith($"compose {Project(gone)} down")) >= 2);
+        }
+        finally { await sweep.StopAsync(default); }
+        // The first look and every thirtieth.
+        Assert.InRange(bench.Lines.Count(l => l.StartsWith(LookLine)), 30, 1000);
+        Assert.InRange(bench.Lines.Count(l => l.StartsWith("network ls")), 2, bench.Lines.Count(l => l.StartsWith(LookLine)) / 20 + 1);
+    }
+
+    [Fact]
+    public async Task A_host_that_hangs_keeps_no_other_one_waiting_and_looks_do_not_pile_up()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        Saved(bench, app);
+        Ps(bench, Both(app));
+        var token = bench.Store.CreateToken("hangs", new(), [], "hangs").Token;
+        var other = new ExternalApp(ExternalAppStore.NewAppId(), token.Id, "app-2", "Orders", "kim", new Dictionary<string, string>(), []);
+        bench.Store.SaveApp(other);
+        Saved(bench, other);
+        var (hanging, good) = (new System.Collections.Concurrent.ConcurrentQueue<string>(), 0);
+        DeployResult Docker(DeployTarget target, IReadOnlyDictionary<string, string> env, Action<string>? line, CancellationToken stop, string[] argv)
+        {
+            if (target.Id != "hangs") { if (argv[0] == "ps") Interlocked.Increment(ref good); return bench.Docker(target, env, line, stop, argv); }
+            hanging.Enqueue(string.Join(' ', argv));
+            stop.WaitHandle.WaitOne(TimeSpan.FromSeconds(30));
+            return new(false, "stopped");
+        }
+        using var sweep = Sweep(bench, targets: id => id == "hangs" ? Bench.Target with { Id = "hangs" } : Bench.Target, docker: Docker, every: Fast);
+        await sweep.StartAsync(default);
+        try { await Until(() => good >= 10); }
+        finally { await sweep.StopAsync(default); }
+        Assert.Single(hanging);   // ten looks later still the first one
+        Assert.Equal(("running", null), Row(bench, other) is var row ? (row.State, row.Reason) : default);
+    }
+
+    [Fact]
+    public async Task A_shutdown_while_docker_is_asked_is_no_silent_host()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        Saved(bench, app);
+        using var asked = new ManualResetEventSlim();
+        bench.Before = (_, stop) => { asked.Set(); stop.WaitHandle.WaitOne(TimeSpan.FromSeconds(20)); };
+        using var sweep = Sweep(bench);
+        await sweep.StartAsync(default);
+        Assert.True(await Task.Run(() => asked.Wait(TimeSpan.FromSeconds(20))));
+        await sweep.StopAsync(default);
+        Assert.Equal(("running", null, "then"), Row(bench, app) is var row ? (row.State, row.Reason, row.CheckedAt) : default);
+        Assert.Empty(bench.Log);
+    }
+
+    [Fact]
+    public async Task A_shutdown_while_an_app_is_asked_does_not_make_it_unhealthy()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        Saved(bench, app);
+        Ps(bench, Both(app));
+        using var asked = new ManualResetEventSlim();
+        using var ends = new ManualResetEventSlim();
+        // As the client says it when it is cancelled: no answer.
+        bench.Answering = _ => { asked.Set(); ends.Wait(TimeSpan.FromSeconds(20)); return false; };
+        using var sweep = Sweep(bench);
+        await sweep.StartAsync(default);
+        Assert.True(await Task.Run(() => asked.Wait(TimeSpan.FromSeconds(20))));
+        var stop = sweep.StopAsync(default);
+        ends.Set();
+        await stop;
+        Assert.Equal(("running", null, "then"), Row(bench, app) is var row ? (row.State, row.Reason, row.CheckedAt) : default);
+    }
+
+    [Fact]
+    public async Task A_shutdown_does_not_wait_for_the_probe()
+    {
+        using var bench = new Bench();
+        Saved(bench, bench.App());
+        Ps(bench);
+        var asked = new TaskCompletionSource();
+        using var sweep = Sweep(bench, probe: () => { asked.TrySetResult(); return new TaskCompletionSource<ExternalProbeResult>().Task; });
+        await sweep.StartAsync(default);
+        await asked.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await sweep.StopAsync(limit.Token);
+        Assert.True(sweep.ExecuteTask!.IsCompleted);
+        Assert.Empty(bench.Up);
+    }
+
+    [Fact]
+    public async Task An_error_of_the_database_ends_one_look_and_is_said_again_after_a_good_one()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        Saved(bench, app);
+        Ps(bench, Both(app));
+        // Only what is asked for behind the list of apps.
+        void Break() => Sql(bench, "ALTER TABLE external_environments RENAME TO gone");
+        void Mend() => Sql(bench, "ALTER TABLE gone RENAME TO external_environments");
+        Break();
+        using var sweep = Sweep(bench, every: Fast);
+        await sweep.StartAsync(default);
+        try
+        {
+            await Until(() => bench.Log.Count >= 1);
+            await Task.Delay(200);
+            Assert.Contains("the look on target local failed", Assert.Single(bench.Log));
+            Mend();
+            await Until(() => Row(bench, app).CheckedAt != "then");
+            await Until(() => bench.Lines.Count(l => l.StartsWith(LookLine)) >= 3);
+            Break();
+            await Until(() => bench.Log.Count(l => l.Contains("the look on target local failed")) == 2);
+        }
+        finally { await sweep.StopAsync(default); }
+    }
+
+    [Fact]
+    public async Task A_second_refusal_of_a_start_is_said_too()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        Saved(bench, app);
+        Ps(bench);
+        var clock = new Clock();
+        var sweep = Sweep(bench, clock);
+        var build = bench.Store.GetBuild(app.Id, Revision('a'))!;
+        async Task Turn() { clock.Now += TimeSpan.FromMinutes(61); await sweep.Look(); await sweep.StartAgain(); }
+        bench.Store.DeleteBuild(app.Id, Revision('a'));
+        for (var i = 0; i < 2; i++) await Turn();
+        Assert.Single(bench.Log, l => l.Contains("was not started again"));
+        bench.Store.SaveBuild(build);
+        bench.Answers["compose up"] = new(false, "no");   // accepted this time
+        await Turn();
+        bench.Store.DeleteBuild(app.Id, Revision('a'));
+        await Turn();
+        Assert.Equal(2, bench.Log.Count(l => l.Contains("was not started again")));
     }
 
     // ---- leftovers
@@ -773,6 +1179,25 @@ public class ExternalAppSweepTests
         Assert.DoesNotContain(bench.Lines.Skip(before), Destroys);
     }
 
+    // Between the sweep's look at the rows and the removal somebody deploys it again.
+    [Fact]
+    public async Task What_has_a_row_by_now_is_not_taken_down()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        Saved(bench, app);
+        bench.Service.Remove(app, "live", data: false);
+        await bench.Deployed(app, 'a');
+        await Task.Delay(100);
+        var before = bench.Runs.Count;
+        bench.Service.RemoveLeftover(Bench.Target, app.Id, "live", DateTimeOffset.UtcNow.AddMinutes(1));
+        Assert.Equal(before, bench.Runs.Count);
+        // Without the row it would go.
+        bench.Store.DeleteEnvironment(app.Id, "live", data: false);
+        bench.Service.RemoveLeftover(Bench.Target, app.Id, "live", DateTimeOffset.UtcNow.AddMinutes(1));
+        Assert.Contains(bench.Lines.Skip(before), Destroys);
+    }
+
     [Fact]
     public async Task Old_networks_of_the_probe_go_and_no_other_network()
     {
@@ -827,38 +1252,90 @@ public class ExternalAppSweepTests
     // Files come and go in /data all the time, many of them, so that some vanish while they are counted.
     private const string Churn = "while :; do for n in $(seq 2000); do : > /data/t$n; done; rm -f /data/t*; done";
 
-    private static ExternalAppSweep WithRealDocker(Bench bench)
+    /// <param name="sizes">What each measurement answered.</param>
+    /// <param name="onlyPartial">A measurement that lost no file is made again, 60 times at most: about every fourth does.</param>
+    private static ExternalAppSweep WithRealDocker(Bench bench, List<string> sizes, bool onlyPartial = false)
     {
         var runner = new DeployService();
-        return new(bench.Store, bench.Service, _ => Bench.Target, (_, env, line, stop, argv) => runner.WithEnvironment(env).RunArgv(line, stop, argv),
-            _ => Task.FromResult(new ExternalProbeResult(true, null)), "axtest-probe-", log: bench.Log.Enqueue);
+        return new(bench.Store, bench.Service, _ => Bench.Target, (_, env, line, stop, argv) =>
+        {
+            for (var i = 1; ; i++)
+            {
+                var said = runner.WithEnvironment(env).RunArgv(line, stop, argv);
+                if (argv[0] != "run") return said;
+                sizes.Add($"{(said.Ok ? "" : "failed: ")}{said.Log}");
+                if (!onlyPartial || i == 60 || PartialTotals([sizes[^1]]).Count > 0) return said;
+            }
+        }, _ => Task.FromResult(new ExternalProbeResult(true, null)), "axtest-probe-", log: bench.Log.Enqueue);
     }
+
+    /// <summary>
+    /// The totals, in KB, that du printed although files vanished while it counted. Without one of them a green test says
+    /// nothing about that case.
+    /// </summary>
+    private static List<long> PartialTotals(List<string> sizes) =>
+        [.. sizes.Select(s => System.Text.RegularExpressions.Regex.Match(s, @"\A([0-9]+)[ \t]+/data\r?\npartial\s*\z")).Where(m => m.Success).Select(m => long.Parse(m.Groups[1].Value))];
+
+    private static string NoPartial(List<string> sizes) => $"no partial total was ever seen in {sizes.Count} measurements:\n{string.Join('\n', sizes)}";
 
     [Fact, Trait("Category", "Docker")]
     public Task An_app_over_its_limit_is_stopped_although_its_files_come_and_go() =>
         ExternalAppServiceTests.WithDocker("head -c 3000000 /dev/zero > /data/file; " + Churn, async (bench, app, project) =>
         {
-            bench.Store.SaveToken(bench.Token with { Limits = new(DataMb: 2) });
-            var sweep = WithRealDocker(bench);
+            var sizes = new List<string>();
+            var sweep = WithRealDocker(bench, sizes);
             await sweep.Look();
+            // Below the limit first, where every measurement goes on: until one was seen that lost files and has a total.
+            for (var i = 0; i < 60 && PartialTotals(sizes).Count == 0; i++) await sweep.Measure();
+            Assert.True(PartialTotals(sizes).Count > 0, NoPartial(sizes));
+            Assert.All(PartialTotals(sizes), kb => Assert.True(kb > 2048, $"{kb} KB were counted, and one file alone has 3,000,000 bytes"));
+            Assert.Equal("running", Row(bench, app).State);
+
+            bench.Store.SaveToken(bench.Token with { Limits = new(DataMb: 2) });
             for (var i = 0; i < 2 && Row(bench, app).State != "stopped"; i++) await sweep.Measure();
             Assert.Equal(("stopped", "The app keeps more than 2 MB in /data."), Row(bench, app) is var row ? (row.State, row.Reason) : default);
             Assert.Equal("exited", ExternalAppServiceTests.Docker("container", "inspect", "--format", "{{.State.Status}}", project + "-app-1"));
         });
 
-    // That files vanish while they are counted is likely each time and not certain, so it may take more than three.
     [Fact, Trait("Category", "Docker")]
     public Task An_app_below_its_limit_whose_files_come_and_go_runs_on_with_a_note() =>
         ExternalAppServiceTests.WithDocker(Churn, async (bench, app, project) =>
         {
-            var sweep = WithRealDocker(bench);
+            var sizes = new List<string>();
+            var sweep = WithRealDocker(bench, sizes, onlyPartial: true);
             await sweep.Look();
             for (var i = 0; i < 2; i++) await sweep.Measure();
             Assert.Null(Row(bench, app).Note);
-            for (var i = 0; i < 30 && Row(bench, app).Note is null; i++) await sweep.Measure();
+            await sweep.Measure();
+            Assert.True(PartialTotals(sizes).Count == 3, NoPartial(sizes));
             Assert.StartsWith("Its data could not be measured since ", Row(bench, app).Note);
             Assert.Equal(("running", true), Row(bench, app) is var row ? (row.State, row.Wanted) : default);
             Assert.Equal("running", ExternalAppServiceTests.Docker("container", "inspect", "--format", "{{.State.Status}}", project + "-app-1"));
+        });
+
+    [Fact, Trait("Category", "Docker")]
+    public Task Compose_starts_the_gateway_and_leaves_the_app_as_it_is() =>
+        ExternalAppServiceTests.WithDocker("sleep 600", async (bench, app, project) =>
+        {
+            string Of(string service, string what) => ExternalAppServiceTests.Docker("container", "inspect", "--format", what, $"{project}-{service}-1");
+            var before = Of("app", "{{.Id}} {{.State.StartedAt}}");
+            ExternalAppServiceTests.Docker("stop", "--time", "1", project + "-gateway-1");
+            var sweep = WithRealDocker(bench, []);
+            await sweep.Look();
+            Assert.Equal("unhealthy", Row(bench, app).State);
+            await sweep.StartAgain();
+            Assert.Equal(("running", null), Row(bench, app) is var row ? (row.State, row.Reason) : default);
+            Assert.Equal("running", Of("gateway", "{{.State.Status}}"));
+            Assert.Equal(before, Of("app", "{{.Id}} {{.State.StartedAt}}"));
+
+            // Paused by hand: left alone.
+            ExternalAppServiceTests.Docker("pause", project + "-app-1");
+            sweep = WithRealDocker(bench, []);
+            await sweep.Look();
+            await sweep.StartAgain();
+            Assert.Equal(("unhealthy", "app is paused on the Docker host."), Row(bench, app) is var paused ? (paused.State, paused.Reason) : default);
+            Assert.Equal("paused", Of("app", "{{.State.Status}}"));
+            ExternalAppServiceTests.Docker("unpause", project + "-app-1");
         });
 
     [Fact, Trait("Category", "Docker")]

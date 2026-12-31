@@ -7,6 +7,8 @@ namespace AspireUI.Server.Services.ExternalApps;
 // then, and comes back at the next look.
 public partial class ExternalAppService
 {
+    private const string WentBack = "A restart of AspireUI cut the deployment off. The version before it was started again. Deploy again for the new one.";
+
     internal static string OverReason(int limitMb) => $"The app keeps more than {limitMb} MB in /data.";
 
     /// <summary>How much /data may hold, in MB. A row stored before a deploy was held to its token may ask for more.</summary>
@@ -14,7 +16,7 @@ public partial class ExternalAppService
 
     internal static bool IsOver(long usedKb, ExternalDeploy deploy, ExternalToken token) => usedKb > DataLimit(deploy, token) * 1024L;
 
-    private static ExternalAppRefused OverLimit(int limitMb) => new(StatusCodes.Status409Conflict, "external.limit", OverReason(limitMb));
+    private static ExternalAppRefused OverLimit(int limitMb) => new(StatusCodes.Status409Conflict, "external.data_limit", OverReason(limitMb));
 
     /// <summary>The compose project of an environment: the start of the names of its containers, networks and volume.</summary>
     internal string ProjectOf(string appId, string environment) => Project(Only(appId), environment);
@@ -25,7 +27,7 @@ public partial class ExternalAppService
     /// Writes down what a look saw, unless something is being done with the environment or was since
     /// <paramref name="before"/> was read: that counts more than an answer from before it.
     /// </summary>
-    internal void Saw(ExternalEnvironment before, string state, string? reason, string? checkedAt)
+    public void Saw(ExternalEnvironment before, string state, string? reason, string? checkedAt)
     {
         if ((before.State, before.Reason, before.CheckedAt) == (state, reason, checkedAt)) return;
         lock (_gate)   // so that nothing begins in between
@@ -40,16 +42,17 @@ public partial class ExternalAppService
 
     /// <summary>
     /// Starts what is still wanted; done when it runs or has failed. Null when it was not started, because it is not
-    /// wanted any more, something else is being done with it, or it runs by now.
+    /// wanted any more, something else is being done with it, or there is nothing to start by now. A deploy that was cut off
+    /// before its version ever answered goes back to the one that did, if there is one.
     /// </summary>
     /// <param name="looked">When the look was that did not see it run. One that answered after it is left alone.</param>
-    /// <param name="stopped">Asks the Docker host once more, right before the start.</param>
-    public Task? StartAgain(ExternalApp app, string environment, DateTimeOffset looked, Func<ExternalEnvironment, bool> stopped)
+    /// <param name="how">Asks the Docker host once more, right before the start.</param>
+    public Task? StartAgain(ExternalApp app, string environment, DateTimeOffset looked, Func<ExternalEnvironment, ExternalStart> how)
     {
         try
         {
-            return Start(app, environment, row => !(row.State == "running"
-                && DateTimeOffset.TryParse(row.CheckedAt, CultureInfo.InvariantCulture, out var answered) && answered > looked) && stopped(row));
+            return Start(app, environment, row => row.State == "running"
+                && DateTimeOffset.TryParse(row.CheckedAt, CultureInfo.InvariantCulture, out var answered) && answered > looked ? ExternalStart.None : how(row));
         }
         catch (ExternalAppRefused e) when (e.Status is StatusCodes.Status409Conflict or StatusCodes.Status404NotFound) { return null; }
     }
@@ -82,7 +85,7 @@ public partial class ExternalAppService
     /// Removes the containers and networks of an environment that was removed on purpose before <paramref name="since"/>, and
     /// never its data.
     /// </summary>
-    internal void RemoveLeftover(DeployTarget target, string appId, string environment, DateTimeOffset since)
+    public void RemoveLeftover(DeployTarget target, string appId, string environment, DateTimeOffset since)
     {
         var app = Only(appId);
         Work work;

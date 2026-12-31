@@ -113,8 +113,9 @@ The application sends the token in the header `X-AspireUI-Token`:
 
 `externalId` is the application's own id: up to 64 lower-case letters, digits and hyphens. `name` and
 `owner` are required, and what a `PUT` leaves out is empty afterwards. Errors are `{ "code", "message" }`:
-`external.unauthorized` (401), `external.not_found` (404), `external.limit` (409), `external.invalid` (422)
-and `external.not_ready` (503), on the proxy route also `external.stopped` (409) and `external.no_answer` (502).
+`external.unauthorized` (401), `external.not_found` (404), `external.limit` (409), `external.data_limit` (409,
+[the app keeps too much](#the-data-limit)), `external.invalid` (422) and `external.not_ready` (503), on the proxy route also
+`external.stopped` (409) and `external.no_answer` (502).
 
 #### Builds
 
@@ -186,7 +187,7 @@ An environment is `deploying`, `running`, `unhealthy`, `stopped` or `failed`. It
 3xx within 60 seconds, asked through the gateway; without a path any answer of the app counts. Otherwise it is `failed`,
 `reason` holds the last 20 lines of the log, and the version before it is started again with its own settings. With no
 version before it, the app is stopped. While an environment is being changed, another deploy or start gets `409`; a stop
-or a removal ends the deploy. A deploy that a restart of AspireUI cuts off is `failed`; send it again, or see [below](#after-a-restart-of-aspireui).
+or a removal ends the deploy. What becomes of a deploy that a restart of AspireUI cuts off is [below](#after-a-restart-of-aspireui).
 
 An app that was stopped with `stop` stays stopped, also after a restart of AspireUI, and deploying the same revision again does not start it:
 that takes a start or another revision. `live` and `preview` have a `/data` of their own each. It survives deploys and the
@@ -204,12 +205,15 @@ reads what is written there and asks nobody, so it can be about ten seconds old.
 | State | Seen by a look |
 | --- | --- |
 | `running` | Its containers run, and the app answered when it was last asked |
-| `unhealthy` | It keeps restarting, a part of it does not run, or the app does not answer its health path. `reason` says which |
+| `unhealthy` | It keeps restarting, a part of it is paused or does not run, or the app does not answer its health path. `reason` says which |
 | `stopped` | None of its containers runs |
 
 Whether the containers run is asked at every look. The app itself is asked through its gateway: once a minute while it is
-well, at every look while it is not. `checkedAt` is the last time it answered. A `failed` environment keeps its state and
-its `reason` until the next deploy, start or stop, also when the version before it runs.
+well, at every look while it is not. `checkedAt` is the last time it answered.
+
+A `failed` environment whose containers run and whose app answers becomes `running`, because that is what a visitor finds: the
+version before the failed one serves. The `reason` stays and says why the deploy failed, until the next deploy, start or stop.
+So `running` with a `reason` means: it works, but the last deploy did not. A `failed` environment that does not run stays `failed`.
 
 When the Docker host does not answer, nothing is concluded from that: the state stays as it was last seen, and `reason` says
 `Not asked since …` with the time of the last answer.
@@ -217,8 +221,9 @@ When the Docker host does not answer, nothing is concluded from that: the state 
 ##### The data limit
 
 The size of each `/data` is measured every five minutes while the app runs. An app that keeps more than its limit is
-stopped, with the `reason` `The app keeps more than 1024 MB in /data.` A start is refused with `409` and the same sentence
-then, and so is a deploy with the same limit or a lower one, also of another revision. It runs again after
+stopped, with the `reason` `The app keeps more than 1024 MB in /data.` A start is refused with `409`, the code
+`external.data_limit` and the same sentence then, and so is a deploy with the same limit or a lower one, also of another
+revision. It runs again after
 
 - a deploy with a higher `dataMb`, as far as the token allows. When the revision is the one that was stopped, a start has
   to follow; or
@@ -226,19 +231,27 @@ then, and so is a deploy with the same limit or a lower one, also of another rev
 
 This is a look every five minutes and not a quota of the disk: an app that writes fast can pass the limit in between, and
 fill the disk of the Docker host. When files vanish while they are counted, what was counted still stops an app that is over
-its limit. When a size cannot be measured, the app goes on. That happens for example when `/data` holds so many files that
-counting them takes more than two minutes: such an app is not stopped, however much it keeps. After three such measurements
-in a row the `note` of the environment says `Its data could not be measured since …`. The storage page shows it too, and the
-server's log has a line about it. The note goes with the next measurement that succeeds. For apps you do not trust, use a
-Docker host of its own.
+its limit. The total is close to a lower bound and not exact: a file that is renamed into another folder during the count
+can be counted twice, so an app that rewrites large files near its limit can be stopped slightly early. When a size cannot
+be measured, the app goes on. That happens for example when `/data` holds so many files that counting them takes more than
+two minutes: such an app is not stopped, however much it keeps. After three such measurements in a row the `note` of the
+environment says `Its data could not be measured since …`. A harmless app below its limit that creates and deletes files all
+the time gets the note too, so it is no alarm. The storage page shows it too, and the server's log has a line about it. The
+note goes with the next measurement that succeeds. For apps you do not trust, use a Docker host of its own.
 
 ##### After a restart of AspireUI
 
 Apps go on while AspireUI is restarted. Afterwards it starts what was running or was meant to and does not run any more, one
 app after the other on each Docker host. Right before each start it asks that host whether the app still does not run; without
-an answer it does not start it. A start that fails is tried again after 1, 2, 4 minutes and so on, up to once an hour. The
-same holds for a deploy that the restart cut off, if nothing of its environment runs. What was stopped, by hand or for its
-data, is not started.
+an answer it does not start it. A start that fails is tried again after 1, 2, 4 minutes and so on, up to once an hour. What
+was stopped, by hand or for its data, is not started.
+
+- When the app runs and only its gateway does not, the gateway is started and the app stays as it is.
+- When a part of it is paused or Docker is restarting it, nothing is done. The `reason` says so, or the server's log when the
+  environment is `failed`.
+- A deploy that the restart cut off, and whose containers do not run, goes back to the version before it, if there is one. The
+  `reason` is then `A restart of AspireUI cut the deployment off. The version before it was started again. Deploy again for the
+  new one.` Without a version before it the new one is started.
 
 It also removes the containers and networks a removal left behind, ten minutes after the removal. It does so only for
 environments it removed itself and has in its records as removed, and never with their data. Containers of external apps it

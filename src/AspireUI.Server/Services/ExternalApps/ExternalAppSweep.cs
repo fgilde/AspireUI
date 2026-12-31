@@ -16,15 +16,16 @@ namespace AspireUI.Server.Services.ExternalApps;
 /// </para>
 /// </summary>
 /// <param name="ready">Whether a Docker host can hold external apps, see <see cref="ExternalAppProbe"/>.</param>
+/// <param name="every">The time between two looks, ten seconds when left out.</param>
 public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service, Func<string?, DeployTarget?> targets, ExternalDocker docker,
     Func<DeployTarget, Task<ExternalProbeResult>> ready, string probePrefix = ExternalAppProbe.NamePrefix, TimeProvider? time = null,
-    Action<string>? log = null) : BackgroundService
+    Action<string>? log = null, TimeSpan? every = null) : BackgroundService
 {
     private const string PsFormat = """[{{json .Names}},{{json (.Label "com.docker.compose.project")}},{{json (.Label "com.docker.compose.service")}},{{json .State}},{{json .Status}},{{json .CreatedAt}},{{json (.Label "aspireui.external")}}]""";
     private const string NotAsked = "Not asked since ";
     private const string NotRunning = "It does not run on the Docker host.";
 
-    private static readonly TimeSpan Every = TimeSpan.FromSeconds(10);
+    private readonly TimeSpan _every = every ?? TimeSpan.FromSeconds(10);
     private const int WideEvery = 30;   // looks: five minutes
     private static readonly TimeSpan LookTime = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan SizeTime = TimeSpan.FromMinutes(2);
@@ -52,17 +53,19 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly Action<string> _log = log ?? Console.Error.WriteLine;
     private readonly DateTimeOffset _began = (time ?? TimeProvider.System).GetUtcNow();
-    // What the last look at a host saw; nothing when it failed.
-    private readonly ConcurrentDictionary<string, List<Container>> _seen = new();
-    private readonly ConcurrentDictionary<string, DateTimeOffset> _lastLook = new();
+    // When a host was last asked that answered, and what it said; nothing seen when it did not answer since. One value, so
+    // that nobody takes the time of one look with the list of another.
+    private readonly ConcurrentDictionary<string, (DateTimeOffset At, List<Container>? Seen)> _looks = new();
     private readonly ConcurrentDictionary<string, DateTimeOffset> _asked = new();
     private readonly ConcurrentDictionary<string, byte> _told = new();
     private readonly ConcurrentDictionary<string, byte> _wide = new();
-    private readonly ConcurrentDictionary<string, (int Times, DateTimeOffset Since)> _unmeasured = new();
-    // What was wanted when the server started and has not been seen running since.
+    // Of one container: after a deploy, or a removal and a deploy, it counts from the start.
+    private readonly ConcurrentDictionary<string, (int Times, DateTimeOffset Since, string Container)> _unmeasured = new();
+    // What was wanted when the server started and has not been seen running since. An error of the database is not kept: the
+    // next look asks again.
     private readonly Lazy<ConcurrentDictionary<string, (int Failed, DateTimeOffset Next)>> _toStart = new(() => new(
         store.ListAllApps().SelectMany(a => store.ListEnvironments(a.Id)).Where(e => e.Wanted && e.OverMb is null)
-            .Select(e => KeyValuePair.Create(Key(e.AppId, e.Name), (0, DateTimeOffset.MinValue)))));
+            .Select(e => KeyValuePair.Create(Key(e.AppId, e.Name), (0, DateTimeOffset.MinValue)))), LazyThreadSafetyMode.PublicationOnly);
     private CancellationToken _stop;
 
     // ---- the clock
@@ -76,15 +79,15 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
         void Go(string what, Place place, Func<Task> how)
         {
             var key = what + place.Id;
-            if (running.TryGetValue(key, out var before) && !before.IsCompleted) return;
+            if (stop.IsCancellationRequested || running.TryGetValue(key, out var before) && !before.IsCompleted) return;
             running[key] = Task.Run(async () =>
             {
-                try { await how(); }
+                try { await how(); _told.TryRemove("failed " + key, out _); }
                 catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
                 catch (Exception e) { Tell("failed " + key, $"external apps: the {what} on target {place.Id} failed: {e.Message}"); }
             }, CancellationToken.None);
         }
-        using var timer = new PeriodicTimer(Every);
+        using var timer = new PeriodicTimer(_every);
         try
         {
             for (var turn = 0; ; turn++)
@@ -99,14 +102,16 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
                         {
                             await Look(place);
                             Go("start", place, () => StartAgain(place));
-                            Go("upkeep", place, async () =>
+                            // Not begun when it is not due: that would look like one that went well.
+                            if (Seen(place) is not null && _wide.ContainsKey(place.Id)) Go("upkeep", place, async () =>
                             {
-                                if (!_seen.ContainsKey(place.Id) || !_wide.TryRemove(place.Id, out _)) return;
+                                _wide.TryRemove(place.Id, out _);
                                 await Measure(place);
                                 await TidyUp(place);
                             });
                         });
                     }
+                    _told.TryRemove("failed", out _);
                 }
                 catch (Exception e) when (e is not OperationCanceledException) { Tell("failed", $"external apps: a look failed: {e.Message}"); }
                 await timer.WaitForNextTickAsync(stop);
@@ -146,20 +151,22 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
         _ = _toStart.Value;
         // Read before the question: what changes after it is not written over.
         var rows = place.Apps.SelectMany(a => store.ListEnvironments(a.Id)).ToList();
+        var at = _time.GetUtcNow();   // before the question too: rather too old than too new
         var (seen, problem) = place.Target is { } asked ? Containers(asked, "label=" + ExternalAppBuilder.Label) : (null, "there is no such Docker host");
         if (place.Target is not { } target || seen is null)
         {
-            _seen.TryRemove(place.Id, out _);
+            if (_stop.IsCancellationRequested) return;   // this server ends, and with it the question: the host is not silent
+            var last = _looks.TryGetValue(place.Id, out var before) ? before.At : _began;
+            _looks[place.Id] = (last, null);
             Tell("look " + place.Id, $"external apps: target {place.Id} does not say what runs there: {problem}");
-            var since = Stamp(_lastLook.GetValueOrDefault(place.Id, _began));
+            var since = Stamp(last);
             // The last state stays. A reason that says more than this one does too.
-            foreach (var row in rows.Where(r => r.State is not ("deploying" or "failed") && (r.State == "unhealthy" && r.OverMb is null || r.Reason is null || IsNotAsked(r))))
+            foreach (var row in rows.Where(r => r.State is not ("deploying" or "failed") && (r.State == "unhealthy" && r.OverMb is null || r.Reason is null or NotRunning || IsNotAsked(r))))
                 service.Saw(row, row.State, $"{NotAsked}{since} UTC: the Docker host does not answer.", row.CheckedAt);
             return;
         }
         _told.TryRemove("look " + place.Id, out _);
-        _lastLook[place.Id] = _time.GetUtcNow();
-        _seen[place.Id] = seen;
+        _looks[place.Id] = (at, seen);
         await Task.WhenAll(rows.Select(row => WriteDown(target, row, Of(seen, row))));
     }
 
@@ -174,9 +181,13 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
     /// <param name="row">As it was before docker was asked.</param>
     private async Task WriteDown(DeployTarget target, ExternalEnvironment row, List<Container> parts)
     {
-        // A deploy says itself what becomes of it, and its author needs the reason.
-        if (row.State is "deploying" or "failed") return;
+        // A deploy says itself what becomes of it.
+        if (row.State == "deploying") return;
         var (state, reason, answered) = await Judge(target, row, parts);
+        // What failed stays failed until the app is well: the version before a failed deploy, or one that came up after all.
+        // The reason stays also then, for the author of the deploy, until the next deploy, start or stop.
+        if (row.State == "failed" && state != "running") return;
+        if (state == "running" && row.State is "running" or "failed" && !IsNotAsked(row)) reason = row.Reason;
         // Good for the first time is for a deploy or a start to say, which know the version.
         service.Saw(row, state, row.OverMb is { } over ? ExternalAppService.OverReason(over) : reason,
             answered && row.CheckedAt is not null ? _time.GetUtcNow().UtcDateTime.ToString("O") : row.CheckedAt);
@@ -185,7 +196,8 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
     private async Task<(string State, string? Reason, bool Answered)> Judge(DeployTarget target, ExternalEnvironment row, List<Container> parts)
     {
         var kept = IsNotAsked(row) ? null : row.Reason;
-        if (!parts.Any(p => p.Alive)) return ("stopped", row.State == "stopped" ? kept : row.Wanted ? NotRunning : null, false);
+        if (!parts.Any(p => p.Alive)) return ("stopped", row.State == "stopped" && kept is not null ? kept : row.Wanted ? NotRunning : null, false);
+        if (parts.FirstOrDefault(p => p.State == "paused") is { } paused) return ("unhealthy", $"{paused.Service} is paused on the Docker host.", false);
         var (health, detail) = HostingService.HealthOf(parts.Select(p => new ServiceStatus(p.Name, p.Service, "", p.State, p.Status, "")));
         if (health == "starting") return (row.State, kept, false);
         // Without what docker says behind the dash, which changes from look to look.
@@ -199,6 +211,7 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
         bool answers;
         try { answers = await service.Answers(target, row, AnswerTime, _stop); }
         catch (TimeoutException) { answers = false; }
+        if (!answers) _stop.ThrowIfCancellationRequested();   // nobody waited for the answer
         return answers ? ("running", null, true) : ("unhealthy", "It does not answer.", false);
     }
 
@@ -211,34 +224,40 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
             foreach (var row in store.ListEnvironments(app.Id))
             {
                 var key = Key(app.Id, row.Name);
-                var looked = _lastLook.GetValueOrDefault(place.Id);   // before what was seen: rather too old than too new
-                if (place.Target is not { } target || !_seen.TryGetValue(place.Id, out var seen) || _stop.IsCancellationRequested) return;
+                void Leave(List<Container> parts)
+                {
+                    _toStart.Value.TryRemove(key, out _);
+                    if (parts.FirstOrDefault(p => p.State is "paused" or "restarting") is { } other) _log($"external apps: {app.ExternalId} {row.Name} is left as it is: its {other.Service} is {other.State}.");
+                }
+                if (place.Target is not { } target || !_looks.TryGetValue(place.Id, out var look) || look.Seen is not { } seen || _stop.IsCancellationRequested) return;
                 if (!_toStart.Value.TryGetValue(key, out var tried)) continue;
-                if (!row.Wanted || row.OverMb is not null || Runs(Of(seen, row))) { _toStart.Value.TryRemove(key, out _); continue; }
+                if (!row.Wanted || row.OverMb is not null) { _toStart.Value.TryRemove(key, out _); continue; }
+                if (How(row, Of(seen, row)) == ExternalStart.None) { Leave(Of(seen, row)); continue; }
                 if (row.State == "deploying" || _time.GetUtcNow() < tried.Next) continue;
-                if (first && !(await ready(target)).Ok) return;   // the probe says why
+                if (first && !(await ready(target).WaitAsync(_stop)).Ok) return;   // the probe says why
                 first = false;
 
                 // The look is old by now: the probe and the starts before this one take minutes, and others start apps too.
                 // So docker is asked again for this one, by the service when nobody else can do anything with it.
                 (ExternalEnvironment Row, List<Container>? Parts)? now = null;
-                bool Stopped(ExternalEnvironment current)
+                ExternalStart Now(ExternalEnvironment current)
                 {
                     now = (current, Containers(target, $"label={ExternalAppBuilder.Label}={app.Id}",
                         "label=com.docker.compose.project=" + service.ProjectOf(app.Id, current.Name)).Seen is { } all ? Of(all, current) : null);
-                    return now.Value.Parts is { } parts && !Runs(parts);
+                    return now.Value.Parts is { } parts ? How(current, parts) : ExternalStart.None;
                 }
                 try
                 {
-                    if (service.StartAgain(app, row.Name, looked, Stopped) is { } started)
+                    if (service.StartAgain(app, row.Name, look.At, Now) is { } started)
                     {
+                        _told.TryRemove("start " + key, out _);   // whatever refused it before has ended
                         await started.WaitAsync(_stop);
                         if (store.GetEnvironment(app.Id, row.Name) is { State: "running" }) { _toStart.Value.TryRemove(key, out _); continue; }
                     }
                     else if (now is not { } asked) continue;   // the next look says more
                     else if (asked.Parts is { } parts)
                     {
-                        _toStart.Value.TryRemove(key, out _);
+                        Leave(parts);
                         await WriteDown(target, asked.Row, parts);
                         continue;
                     }
@@ -257,12 +276,17 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
         foreach (var app in place.Apps)
             foreach (var row in store.ListEnvironments(app.Id))
             {
-                if (place.Target is not { } target || !_seen.TryGetValue(place.Id, out var seen) || _stop.IsCancellationRequested) return Task.CompletedTask;
+                if (place.Target is not { } target || Seen(place) is not { } seen || _stop.IsCancellationRequested) return Task.CompletedTask;
                 var parts = Of(seen, row);
                 if (row.State == "deploying" || !parts.Any(p => p.Alive)) continue;
                 if (row.OverMb is not null) { service.StopOver(app, row.Name, null); continue; }   // it could not be stopped before
                 if (parts.FirstOrDefault(p => p.Service == "app") is not { } container) continue;
                 var key = "size " + Key(app.Id, row.Name);
+                if (_unmeasured.TryGetValue(key, out var known) && known.Container != container.CreatedAt)
+                {
+                    _told.TryRemove(key, out _);
+                    _unmeasured.TryRemove(key, out _);
+                }
                 if (SizeKb(target, app, row, container.Name) is { } used)
                 {
                     _told.TryRemove(key, out _);
@@ -271,7 +295,8 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
                     service.StopOver(app, row.Name, used);
                     continue;
                 }
-                var (times, since) = _unmeasured.AddOrUpdate(key, _ => (1, _time.GetUtcNow()), (_, before) => (before.Times + 1, before.Since));
+                if (_stop.IsCancellationRequested) return Task.CompletedTask;   // it was not the measurement that failed
+                var (times, since, _) = _unmeasured.AddOrUpdate(key, _ => (1, _time.GetUtcNow(), container.CreatedAt), (_, before) => before with { Times = before.Times + 1 });
                 if (times < UnmeasuredToTell) continue;
                 // One from before a restart of the server knows the earlier time.
                 if (row.Note is null) store.SetNote(app.Id, row.Name, $"Its data could not be measured since {Stamp(since)} UTC.");
@@ -301,10 +326,11 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
 
     private Task TidyUp(Place place)
     {
-        if (place.Target is not { } target || !_seen.TryGetValue(place.Id, out var seen)) return Task.CompletedTask;
+        if (place.Target is not { } target || Seen(place) is not { } seen) return Task.CompletedTask;
         var latest = _time.GetUtcNow() - LeftoverAge;
         foreach (var (appId, environment) in seen.Select(c => c.AppId).Distinct().Where(ExternalAppStore.IsAppId).SelectMany(id => new[] { (id, "live"), (id, "preview") }))
         {
+            if (_stop.IsCancellationRequested) return Task.CompletedTask;
             var project = service.ProjectOf(appId, environment);
             var parts = seen.Where(c => c.Project == project || c.Name == project + "-owner" || c.Name == project + "-size").ToList();
             if (parts.Count == 0 || store.GetEnvironment(appId, environment) is not null) continue;
@@ -339,8 +365,16 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
         return [.. seen.Where(c => c.AppId == row.AppId && c.Project == project && c.Service is "app" or "gateway")];
     }
 
+    private List<Container>? Seen(Place place) => _looks.TryGetValue(place.Id, out var look) ? look.Seen : null;
+
     private static bool Runs(List<Container> parts) =>
-        new[] { "app", "gateway" }.All(s => parts.Any(p => p.Service == s && p.State is "running" or "restarting"));
+        new[] { "app", "gateway" }.All(s => parts.Any(p => p.Service == s && p.State == "running"));
+
+    // Paused is what somebody chose, and one that docker restarts is docker's to start: neither is made anew. An app that runs
+    // stays as it is when only its gateway does not, unless a deploy was cut off: then it may be of another version than the row.
+    private static ExternalStart How(ExternalEnvironment row, List<Container> parts) =>
+        Runs(parts) || parts.Any(p => p.State is "paused" or "restarting") ? ExternalStart.None
+        : row.CheckedAt is not null && parts.Any(p => p is { Service: "app", State: "running" }) ? ExternalStart.Missing : ExternalStart.Anew;
 
     private DeployResult Ask(DeployTarget target, TimeSpan limit, params string[] argv)
     {

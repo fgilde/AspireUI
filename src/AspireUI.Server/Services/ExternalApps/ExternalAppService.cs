@@ -12,6 +12,9 @@ namespace AspireUI.Server.Services.ExternalApps;
 /// <summary>Whether the app of an environment answers, asked once from this server through its gateway.</summary>
 public delegate Task<bool> ExternalAppAnswers(DeployTarget target, ExternalEnvironment environment, CancellationToken stop);
 
+/// <summary>What a start that nobody asked for may do: nothing, start only what does not run, or make all of it anew.</summary>
+public enum ExternalStart { None, Missing, Anew }
+
 /// <summary>
 /// Runs the environments of external apps: one compose project each, made of <see cref="ExternalAppCompose"/> and
 /// nothing else. One thing at a time happens to an environment. A deploy goes on in the background; to stop or
@@ -146,32 +149,38 @@ public partial class ExternalAppService
         catch { End(app, environment, work); throw; }
     }
 
-    public void Start(ExternalApp app, string environment) => Start(app, environment, may: null);
+    public void Start(ExternalApp app, string environment) => Start(app, environment, how: null);
 
-    // Done when it has come up or failed; null when it was not started. With "may" only what is wanted, and only if that
-    // says so of the row, asked when nobody else can do anything with the environment any more.
-    private Task? Start(ExternalApp app, string environment, Func<ExternalEnvironment, bool>? may)
+    // Done when it has come up or failed; null when it was not started. With "how" only what is wanted, and only as that
+    // says of the row, asked when nobody else can do anything with the environment any more.
+    private Task? Start(ExternalApp app, string environment, Func<ExternalEnvironment, ExternalStart>? how)
     {
         var target = TargetOf(app) ?? throw NotReady("The Docker host of this token does not exist.");
         var work = Begin(app, environment, canBeEnded: true);
         try
         {
             var row = _store.GetEnvironment(app.Id, environment) ?? throw Missing();
-            if (may is not null && row is { Wanted: false } or { OverMb: not null }) { End(app, environment, work); return null; }
+            if (how is not null && row is { Wanted: false } or { OverMb: not null }) { End(app, environment, work); return null; }
             if (row.OverMb is { } over) throw OverLimit(over);
+            var found = row;
+            var wentBack = how is not null && row.Reason?.EndsWith(WentBack, StringComparison.Ordinal) == true;
+            if (how is not null && row is { CheckedAt: null, Good: { } good })
+                (row, wentBack) = (row with { Spec = good.Spec, Revision = good.Spec.Revision, CheckedAt = good.CheckedAt, Good = null }, true);
             RequireImage(app, row.Spec.Revision);
-            if (may?.Invoke(row) == false) { End(app, environment, work); return null; }
-            row = _store.SaveEnvironment(row with { Wanted = true, State = "deploying", Reason = null });
-            InBackground(target, app, environment, work, () => Bring(target, app, row, null, work.Stop.Token));
+            var start = how?.Invoke(found) ?? ExternalStart.Anew;
+            if (start == ExternalStart.None) { End(app, environment, work); return null; }
+            if (wentBack) start = ExternalStart.Anew;   // what runs may still be of the deploy that was cut off
+            row = _store.SaveEnvironment(row with { Wanted = true, State = "deploying", Reason = wentBack ? WentBack : null });
+            InBackground(target, app, environment, work, () => Bring(target, app, row, null, work.Stop.Token, start));
             return work.Done.Task;
         }
         catch { End(app, environment, work); throw; }
     }
 
-    private void Bring(DeployTarget target, ExternalApp app, ExternalEnvironment row, ExternalEnvironment? previous, CancellationToken stop)
+    private void Bring(DeployTarget target, ExternalApp app, ExternalEnvironment row, ExternalEnvironment? previous, CancellationToken stop, ExternalStart how = ExternalStart.Anew)
     {
         var project = Project(app, row.Name);
-        var problem = Up(target, app, row, stop) ?? Wait(target, app, row, stop);
+        var problem = Up(target, app, row, stop, how) ?? Wait(target, app, row, stop);
         if (stop.IsCancellationRequested) return;   // whoever ended it says what the environment is now
         if (problem is null)
         {
@@ -180,8 +189,9 @@ public partial class ExternalAppService
         }
         if (previous is null)
         {
-            Compose(target, project, UpTime, stop, "stop");   // it would be restarted for ever
-            if (!stop.IsCancellationRequested) _store.SetState(app.Id, row.Name, "failed", problem, row.CheckedAt);
+            // It would be restarted for ever. What ran before and was left as it is goes on.
+            if (how == ExternalStart.Anew) Compose(target, project, UpTime, stop, "stop");
+            if (!stop.IsCancellationRequested) _store.SetState(app.Id, row.Name, "failed", row.Reason is { } said ? $"{problem}\n{said}" : problem, row.CheckedAt);
             return;
         }
         var back = _store.SaveEnvironment(previous with { State = "deploying" });
@@ -191,7 +201,7 @@ public partial class ExternalAppService
     }
 
     // The containers as the row says. A sentence for the caller, or null.
-    private string? Up(DeployTarget target, ExternalApp app, ExternalEnvironment row, CancellationToken stop)
+    private string? Up(DeployTarget target, ExternalApp app, ExternalEnvironment row, CancellationToken stop, ExternalStart how = ExternalStart.Anew)
     {
         const string failed = "It could not be started on the Docker host.";
         if (Values(row) is not { } values) return "The values of its environment cannot be read any more. Deploy it again with all of them.";
@@ -224,9 +234,9 @@ public partial class ExternalAppService
                 "--cap-drop", "ALL", "--cap-add", "CHOWN", "--security-opt", "no-new-privileges", "--volume", project + "_data:/data",
                 HostCapabilities.ProbeImage, "chown", User, "/data");
         // Always anew: compose does not see that only the content of a config changed, and the gateway would go on
-        // with the hosts of before.
+        // with the hosts of before. Unless what runs is to go on: then only what is missing is made or started.
         if (made.Ok)
-            made = Compose(target, project, UpTime, stop, "--file", ComposeFile(app, row.Name), "up", "--detach", "--force-recreate", "--no-build", "--quiet-pull");
+            made = Compose(target, project, UpTime, stop, "--file", ComposeFile(app, row.Name), "up", "--detach", how == ExternalStart.Missing ? "--no-recreate" : "--force-recreate", "--no-build", "--quiet-pull");
         if (made.Ok) return null;
         _log($"external apps: {project} was not started: {Without(values.Values.Append(key), made.Log)}");
         return failed;

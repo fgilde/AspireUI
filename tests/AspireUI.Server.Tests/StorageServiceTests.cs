@@ -1,4 +1,5 @@
 using AspireUI.Server.Services;
+using AspireUI.Server.Services.ExternalApps;
 
 // What may be deleted is the whole point of this feature, so the decision is made over docker's own
 // output and tested without a docker: a stopped app that loses its image and its data has not been
@@ -350,6 +351,32 @@ public class StorageExternalAppTests
         foreach (var (kind, id) in new[] { (StorageService.Images, "111111111111"), (StorageService.Containers, "c2"), (StorageService.Volumes, Base + "-cache"), ("networks", Base + "-live_inner") })
             Assert.Equal(0, storage.Remove(kind, [id], report).Removed);
         Assert.Single(asked);
+    }
+
+    [Theory]
+    [InlineData("image ls")]
+    [InlineData("image inspect")]
+    [InlineData("network ls")]
+    [InlineData("nothing")]
+    public void Nothing_is_offered_when_docker_does_not_say_what_external_apps_need(string silent)
+    {
+        var folder = Directory.CreateTempSubdirectory("aspireui-storage-").FullName;
+        var file = Path.Combine(folder, "df.json");
+        File.WriteAllText(file, """{"Images":[{"ID":"444444444444","Repository":"axon","Tag":"1","Size":"1GB","UniqueSize":"1GB","Containers":"0"}],"Containers":[],"Volumes":[],"BuildCache":[]}""");
+        File.WriteAllText(Path.Combine(folder, "empty"), "");
+        var deploy = new DeployService((_, args) =>
+        {
+            var says = args.StartsWith(silent) ? Path.Combine(folder, "missing") : args.StartsWith("system df -v") ? file : Path.Combine(folder, "empty");
+            return OperatingSystem.IsWindows() ? new("cmd", $"/c type \"{says}\"") : new("cat", $"\"{says}\"");
+        });
+        var db = Path.Combine(folder, "t.db");
+        var store = new ExternalAppStore(db, new SecretStore(db));
+        store.SaveApp(new(ExternalAppStore.NewAppId(), store.CreateToken("orders", new(), [], null).Token.Id, "app-1", "Orders", "kim", new Dictionary<string, string>(), []));
+
+        var report = new StorageService(deploy, new(db), new(db), store).Report();
+
+        Assert.Equal(silent == "nothing" ? null : "docker did not say what belongs to external apps", report.Error);
+        Assert.Equal(silent == "nothing" ? 1 : 0, report.Groups.Sum(g => g.Items.Count));
     }
 
     [Theory]

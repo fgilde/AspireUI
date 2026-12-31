@@ -297,7 +297,9 @@ public class ExternalAppNetworkTests
         Assert.StartsWith("yes", In(app, Connect("private.example.com", 443), "gateway"));
         Assert.StartsWith("yes", In(app, Connect("both.example.com", 443), "gateway"));
         Assert.Equal("yes: public", In(app, Get("https://public.example.com/")));
-        for (var i = 0; i < 10; i++) Assert.Contains(In(app, Get("https://both.example.com/")), new[] { "yes: public", "no" });
+        var answers = Enumerable.Range(0, 20).Select(_ => In(app, Get("https://both.example.com/"))).ToList();
+        Assert.All(answers, a => Assert.Contains(a, new[] { "yes: public", "no" }));
+        Assert.Contains("yes: public", answers);   // otherwise the name may just lead nowhere
     }
 
     [Fact]
