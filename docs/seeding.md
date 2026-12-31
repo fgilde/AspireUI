@@ -192,7 +192,7 @@ refused too, not ignored.
 
 The number of processes is always the one of the token (`pids`, 128). A container is made of one fixed template. The app
 runs as a user of its own without root rights, whose number AspireUI chooses (from 100001 up, the same for `live` and `preview`), so the image must
-not count on a certain user. It has no capability and without a way to gain one. Its file system is read-only, except `/tmp`
+not count on a certain user. It has no capability and no way to gain one. Its file system is read-only, except `/tmp`
 (64 MB, in memory) and `/data`, a volume that belongs to that user and starts empty, whatever the image holds there. It is
 attached to an isolated network of its own, together with a gateway, which is the only thing with a published port. The
 app gets no folder and no device of the Docker host, no Docker socket and no swap. At most 10 MB of its log are kept.

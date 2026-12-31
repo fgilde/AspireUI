@@ -423,7 +423,7 @@ public class ExternalAppAdminTests(ExternalAppFactory f) : IClassFixture<Externa
     [Fact]
     public async Task A_token_gets_eight_answers_at_a_time_and_its_visitors_are_not_counted()
     {
-        var (_, _, caller, _) = await Running();
+        var (_, _, caller, secret) = await Running();
         var (_, _, other, _) = await Running();
         var reading = 0;
         using var go = new ManualResetEventSlim();
@@ -439,7 +439,14 @@ public class ExternalAppAdminTests(ExternalAppFactory f) : IClassFixture<Externa
             Assert.Equal("This token has 8 requests open already. Try again when one of them is answered.", await Expect(HttpStatusCode.TooManyRequests, "external.busy", ninth));
             Assert.Equal(TimeSpan.FromSeconds(1), ninth.Headers.RetryAfter!.Delta);
             Assert.Equal(HttpStatusCode.OK, (await other.GetAsync("/api/external/apps")).StatusCode);
-            Assert.NotEqual(HttpStatusCode.TooManyRequests, (await caller.GetAsync(live + "proxy/")).StatusCode);
+            // Only a real server says by itself how the path was sent.
+            var visitor = await f.Server.SendAsync(ctx =>
+            {
+                ctx.Request.Path = live + "proxy/";
+                ctx.Request.Headers[Header] = secret;
+                ctx.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpRequestFeature>()!.RawTarget = live + "proxy/";
+            });
+            Assert.Equal(502, visitor.Response.StatusCode);   // on its way to the app, which is none here
 
             go.Set();
             Assert.All(await Task.WhenAll(eight), a => Assert.Equal(HttpStatusCode.OK, a.StatusCode));
