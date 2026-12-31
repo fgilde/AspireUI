@@ -76,11 +76,11 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
     private readonly ConcurrentDictionary<string, DateTimeOffset> _asked = new();
     private readonly ConcurrentDictionary<string, byte> _told = new();
     private readonly ConcurrentDictionary<string, byte> _wide = new();
-    // Of one container: after a deploy, or a removal and a deploy, it counts from the start. "Unfinished" are those in a row
-    // that Docker did and that did not end because of what is in /data.
+    // Of one container: after a deploy it counts from the start. But "Unfinished", those in a row that Docker did and that did
+    // not end because of what is in /data, stay until one comes to its end: the data is the same, and so is who deploys.
     private readonly ConcurrentDictionary<string, (int Times, int Unfinished, DateTimeOffset Since, string Container)> _unmeasured = new();
-    // The containers whose data took longer than the quick measurement, until one of the slow ones comes to an end.
-    private readonly ConcurrentDictionary<string, string> _slow = new();
+    // The environments whose data took longer than the quick measurement, until one of the slow ones comes to an end.
+    private readonly ConcurrentDictionary<string, byte> _slow = new();
     // What was wanted when the server started and has not been seen running since. An error of the database is not kept: the
     // next look asks again.
     private readonly Lazy<ConcurrentDictionary<string, (int Failed, DateTimeOffset Next)>> _toStart = new(() => new(
@@ -327,11 +327,15 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
 
     // ---- the data limit
 
+    private static string SizeKey(ExternalEnvironment row) => "size " + Key(row.AppId, row.Name);
+
     // ponytail: a fast writer can pass the limit between two looks, which are a minute apart when space is short; project
     // quotas of XFS when that happens
     /// <param name="slowly">Those the quick measurement was too short for, and no others.</param>
     private void Measure(Place place, bool slowly)
     {
+        if (slowly)
+            foreach (var gone in _slow.Keys.Except(store.ListAllApps().SelectMany(a => store.ListEnvironments(a.Id)).Select(SizeKey))) _slow.TryRemove(gone, out _);
         foreach (var app in place.Apps)
             foreach (var row in store.ListEnvironments(app.Id))
             {
@@ -340,9 +344,13 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
                 if (row.State == "deploying" || !parts.Any(p => p.Alive)) continue;
                 if (row.OverMb is not null) { if (!slowly) service.StopOver(app, row.Name, null); continue; }   // it could not be stopped before
                 if (parts.FirstOrDefault(p => p.Service == "app") is not { } container) continue;
-                var key = "size " + Key(app.Id, row.Name);
-                if (_unmeasured.TryGetValue(key, out var known) && known.Container != container.CreatedAt) Forget();
-                if ((_slow.TryGetValue(key, out var slow) && slow == container.CreatedAt) != slowly) continue;
+                var key = SizeKey(row);
+                if (_unmeasured.TryGetValue(key, out var known) && known.Container != container.CreatedAt)
+                {
+                    _told.TryRemove(key, out _);
+                    _unmeasured[key] = (0, known.Unfinished, _time.GetUtcNow(), container.CreatedAt);
+                }
+                if (_slow.ContainsKey(key) != slowly) continue;
                 void Forget()
                 {
                     _told.TryRemove(key, out _);
@@ -359,12 +367,17 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
                     continue;
                 }
                 if (_stop.IsCancellationRequested) return;   // it was not the measurement that failed
-                if (unfinished && !slowly) { _slow[key] = container.CreatedAt; continue; }
+                if (unfinished && !slowly) { _slow[key] = 1; continue; }
                 (int Times, int Unfinished, DateTimeOffset Since, string Container) none = (0, 0, _time.GetUtcNow(), container.CreatedAt);
                 var (times, inARow, since, _) = _unmeasured.AddOrUpdate(key, _ => Next(none), (_, before) => Next(before));
                 (int, int, DateTimeOffset, string) Next((int Times, int Unfinished, DateTimeOffset Since, string Container) before) =>
                     (before.Times + 1, unfinished ? before.Unfinished + 1 : partial ? 0 : before.Unfinished, before.Since, before.Container);
-                if (inARow >= UnmeasuredToTell && unfinished) { service.StopOver(app, row.Name, null, uncounted: row.Spec); continue; }
+                if (inARow >= UnmeasuredToTell && unfinished) 
+                {
+                    service.StopOver(app, row.Name, null, uncounted: row.Spec);
+                    if (store.GetEnvironment(app.Id, row.Name) is { OverMb: not null }) Forget();   // that was the last word on this count
+                    continue;
+                }
                 if (times < UnmeasuredToTell) continue;
                 // One from before a restart of the server knows the earlier time.
                 if (row.Note is null) store.SetNote(app.Id, row.Name, $"Its data could not be measured since {Stamp(since)} UTC.");
