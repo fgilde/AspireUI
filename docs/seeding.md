@@ -145,7 +145,7 @@ once more.
 | Image | `imageMb` of the token (1024). The only `VOLUME` it may declare is `/data` |
 | Builder | 2 CPUs, 2 GB of memory, 2 GB of cache kept per app |
 | Waiting | 3 unfinished builds per app. An upload that is still going on counts as one |
-| Free space | At least 5 GB on the disks of the Docker host where images and volumes are, asked before a build and before a deploy. With less, or when the host cannot be asked, the answer is `503` and nothing is queued |
+| Free space | At least 5 GB on the disks of the Docker host where images and volumes are, asked before a build and before a deploy. With less, or when the host cannot be asked, the answer is `503` and nothing is queued. It is asked again every ten seconds while a build runs: with less than that, or without an answer three times in a row, the build ends and is `failed` |
 | Kept | The last 200 KB of a log; the images of the environments, of `keep` and of the three newest good builds |
 
 Each build gets a BuildKit container of its own, and every app has its own cache. The builder sits in an
@@ -164,8 +164,8 @@ own, which depends on what the Docker host allows. To be able to make these name
 without Docker's seccomp and AppArmor profiles, as BuildKit requires, so a hole in the kernel of the host is
 what stands between a hostile `Dockerfile` and the host. For people you do not know, use a Docker host of its
 own as the `target` of the token. Two more limits are worth knowing: what a step writes to the disk of the
-Docker host while it runs is limited by the time only, and a Docker host with a public address of its own can
-be reached at that address like any other.
+Docker host while it runs has no limit of its own, the build only ends when less than 5 GB are free, and a
+Docker host with a public address of its own can be reached at that address like any other.
 
 The Docker host has to allow user namespaces to users without root rights. Debian does; on Ubuntu 24.04 or
 newer set `kernel.apparmor_restrict_unprivileged_userns=0`. `GET /api/external/info` says so when it does not.
@@ -253,7 +253,7 @@ revision. It runs again after
 - the removal of the environment with `data=true` and a new deploy. That deletes the data.
 
 This is a look every five minutes and not a quota of the disk: an app that writes fast can pass the limit in between, and
-fill the disk of the Docker host. When files vanish while they are counted, what was counted still stops an app that is over
+fill the disk of the Docker host. Once less than 5 GB are free there, the look comes every minute. When files vanish while they are counted, what was counted still stops an app that is over
 its limit. The total is close to a lower bound and not exact: a file that is renamed into another folder during the count
 can be counted twice, so an app that rewrites large files near its limit can be stopped slightly early.
 

@@ -27,6 +27,7 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
 
     private readonly TimeSpan _every = every ?? TimeSpan.FromSeconds(10);
     private const int WideEvery = 30;   // looks: five minutes
+    private const int SpaceEvery = 6;   // looks: a minute
     private static readonly TimeSpan LookTime = TimeSpan.FromSeconds(20);
     /// <summary>What an app can make the others wait, and what one that needs more gets beside them. In seconds.</summary>
     private const int QuickSize = 10, SlowSize = 120;
@@ -117,6 +118,12 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
                     foreach (var place in Places(wide))
                     {
                         if (wide) _wide[place.Id] = 1;
+                        // With little space left nobody waits five minutes for the app that takes it.
+                        if (turn % SpaceEvery == SpaceEvery - 1 && place.Target is { } host && Seen(place) is { Count: > 0 }) Go("question for space", place, () =>
+                        {
+                            if (service.FreeMb(host, stop) < ExternalAppDisk.FloorMb) _wide[place.Id] = 1;
+                            return Task.CompletedTask;
+                        });
                         Go("look", place, async () =>
                         {
                             await Look(place);
@@ -320,7 +327,8 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
 
     // ---- the data limit
 
-    // ponytail: a fast writer can pass the limit between two looks; project quotas of XFS when that happens
+    // ponytail: a fast writer can pass the limit between two looks, which are a minute apart when space is short; project
+    // quotas of XFS when that happens
     /// <param name="slowly">Those the quick measurement was too short for, and no others.</param>
     private void Measure(Place place, bool slowly)
     {

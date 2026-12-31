@@ -45,6 +45,7 @@ public class ExternalAppBuilder
     private const int MaxUnfinished = 3;
     private const int GoodToKeep = 3;
     private const int FailedToKeep = 10;
+    private const int UnreadToEnd = 3;   // questions for space in a row without an answer
     private static readonly TimeSpan CommandTime = TimeSpan.FromMinutes(10);   // the first one pulls an image
     internal static readonly TimeSpan CleanTime = TimeSpan.FromSeconds(30);   // somebody waits for a removal
 
@@ -367,24 +368,28 @@ public class ExternalAppBuilder
 
             var other = new Queue<string>();
             var daemon = Uri.TryCreate(env["DOCKER_HOST"], UriKind.Absolute, out var uri) && uri is { Scheme: "tcp" or "ssh", Host.Length: > 0 } ? uri.Host : null;
+            using var room = new Watch(this, target, time.Token);
             var built = _docker(target, env, line =>
             {
                 if (daemon is not null) line = line.Replace(daemon, "docker-host", StringComparison.OrdinalIgnoreCase);
                 // The start of our id is in the name of the image, which the build says too.
                 if (IsOfTheBuild(line)) { log.Add(line.Replace(names.Base, "app", StringComparison.Ordinal)); return; }
                 lock (other) { other.Enqueue(line); if (other.Count > 20) other.Dequeue(); }
-            }, time.Token,
+            }, room.Token,
             [
                 "buildx", "build", "--builder", names.Base, "--progress", "plain", "--load", "--provenance=false", "--sbom=false",
                 "--label", $"{Label}={job.App.Id}", "--build-arg", "HTTP_PROXY=" + proxy, "--build-arg", "HTTPS_PROXY=" + proxy,
                 "-t", image, job.Directory,
             ]);
             // Read once: the time goes on while the cache is cleaned up, and that is not the build's.
-            var late = !built.Ok && time.IsCancellationRequested;
+            var ended = room.End();
+            if (built.Ok) ended = null;
+            var late = !built.Ok && ended is null && time.IsCancellationRequested;
             if (stop.IsCancellationRequested) return Stopped;
             // BuildKit cleans up a minute after a build, and by then this one is gone.
-            small = !late
+            small = !late && ended is null
                 && Run(target, stop, "exec", names.Builder, "buildctl", "prune", "--keep-storage", "2000").Ok;
+            if (ended is not null) return ended;
             if (late) return $"The build took longer than the {limits.BuildMinutes} minutes this token allows.";
             if (!built.Ok)
             {
@@ -400,6 +405,49 @@ public class ExternalAppBuilder
         }
 
         return ImageProblem(Run(target, stop, "image", "inspect", "--format", "{{.Size}} {{json .Config.Volumes}}", image), limits.ImageMb);
+    }
+
+    /// <summary>Asks for the free space while a build runs, and ends the build when there is too little of it.</summary>
+    private sealed class Watch : IDisposable
+    {
+        private readonly CancellationTokenSource _build, _over = new();
+        private readonly Task<string?> _watching;
+
+        public Watch(ExternalAppBuilder builder, DeployTarget target, CancellationToken build)
+        {
+            _build = CancellationTokenSource.CreateLinkedTokenSource(build);
+            _watching = Task.Factory.StartNew(() =>
+            {
+                for (var unread = 0; !_over.Token.WaitHandle.WaitOne(builder._minute / 6);)
+                {
+                    long? free;
+                    try { free = ExternalAppDisk.FreeMb(builder._docker, target, builder._prefix, _over.Token); }
+                    catch (Exception e) when (e is not OutOfMemoryException) { free = null; }
+                    if (_over.IsCancellationRequested) break;
+                    if (free >= ExternalAppDisk.FloorMb) { unread = 0; continue; }
+                    if (free is null && ++unread < UnreadToEnd) continue;
+                    _build.Cancel();
+                    return free is null ? "The free space of the Docker host could not be read during the build." : "The Docker host ran out of space during the build.";
+                }
+                return null;
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        }
+
+        public CancellationToken Token => _build.Token;
+
+        /// <summary>Why the build was ended, or null.</summary>
+        public string? End()
+        {
+            _over.Cancel();
+            return _watching.GetAwaiter().GetResult();
+        }
+
+        public void Dispose()
+        {
+            End();
+            _build.Dispose();
+            _over.Dispose();
+        }
     }
 
     // buildx speaks for itself too, about the Docker host and this server ("#0" among it); only what BuildKit says
@@ -431,7 +479,8 @@ public class ExternalAppBuilder
         proxy = $"http://{address}:3128";
 
         // ponytail: 2 GB, 2 CPUs and 2 GB of kept cache for every build, limits of the token when someone needs others.
-        // What a step writes to the disk while it runs has no limit but the time: docker has none for a volume.
+        // What a step writes to the disk while it runs has no limit but the time and the free space, see Watch: docker has
+        // none for a volume.
         var builder = Run(target, stop, ["run", "--detach", "--name", names.Builder, "--label", label, "--network", names.Network, .. Rootless,
             "--memory", "2g", "--memory-swap", "2g", "--cpu-quota", "200000", "--pids-limit", "2048",
             "--volume", names.Cache + ":/home/user/.local/share/buildkit", "--env", "HTTP_PROXY=" + proxy, "--env", "HTTPS_PROXY=" + proxy,

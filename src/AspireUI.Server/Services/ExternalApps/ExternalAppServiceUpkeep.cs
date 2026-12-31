@@ -23,6 +23,8 @@ public partial class ExternalAppService
     /// <summary>The compose project of an environment: the start of the names of its containers, networks and volume.</summary>
     internal string ProjectOf(string appId, string environment) => Project(Only(appId), environment);
 
+    internal long? FreeMb(DeployTarget target, CancellationToken stop) => ExternalAppDisk.FreeMb(_docker, target, _prefix, stop);
+
     internal Task<bool> Answers(DeployTarget target, ExternalEnvironment row, TimeSpan limit, CancellationToken stop) => _answers(target, row, stop).WaitAsync(limit, stop);
 
     /// <summary>

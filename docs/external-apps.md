@@ -134,7 +134,7 @@ its limit. The page then says `The app keeps more than 1024 MB in /data.` It doe
 
 Things to know about it:
 
-- An app that writes fast can fill the disk between two measurements. If that would hurt, give external apps a Docker host, or at least a disk, of their own.
+- An app that writes fast can fill the disk between two measurements. They come every minute instead of every five once the host has less than 5 GB free. If that would hurt, give external apps a Docker host, or at least a disk, of their own.
 - The number is close to a lower bound, not exact. When files vanish during the count, the part that was counted still
   stops an app that is over its limit. A file renamed into another folder meanwhile can be counted twice, so an
   app that rewrites large files near its limit can be stopped slightly early.
