@@ -247,7 +247,8 @@ public class HostingService(DeploymentStore store, PublishService publish, Deplo
 
     /// <summary>What the apps on a target have besides the one with this id, also those that are stopped, which docker does not list.</summary>
     public HashSet<int> PortsOfOthers(string id, DeployTarget target) =>
-        [.. store.List().Where(x => x.Id != id && x.Target == target.Id).SelectMany(x => (x.Ports ?? new()).Where(p => p.Public).Select(p => p.Host))];
+        [.. store.List().Where(x => x.Id != id && x.Target == target.Id).SelectMany(x => (x.Ports ?? new()).Where(p => p.Public).Select(p => p.Host)),
+            .. externalApps?.HostPorts(other => targets is null || targets.Find(other)?.Id == target.Id) ?? []];
 
     public static int AllocateHostPort(ISet<int> used) => AllocateHostPort(used, 20000, 29999, PortFree);
 

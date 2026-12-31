@@ -31,6 +31,7 @@ public partial class ExternalAppService
     private const int MaxVariables = 100;
     private const int MaxValue = 16 * 1024;
     private const int MaxHosts = 50;
+    private const int MostTries = 4;   // of a start that Docker refuses for something that can be changed
     private const int LogLength = 200 * 1024;
     private const string User = "10001:10001";
     private static readonly TimeSpan UpTime = TimeSpan.FromMinutes(10);   // the first one pulls the gateway
@@ -181,7 +182,7 @@ public partial class ExternalAppService
     private void Bring(DeployTarget target, ExternalApp app, ExternalEnvironment row, ExternalEnvironment? previous, CancellationToken stop, ExternalStart how = ExternalStart.Anew)
     {
         var project = Project(app, row.Name);
-        var problem = Up(target, app, row, stop, how) ?? Wait(target, app, row, stop);
+        var problem = Up(target, app, ref row, stop, how) ?? Wait(target, app, row, stop);
         if (stop.IsCancellationRequested) return;   // whoever ended it says what the environment is now
         if (problem is null)
         {
@@ -195,14 +196,14 @@ public partial class ExternalAppService
             if (!stop.IsCancellationRequested) _store.SetState(app.Id, row.Name, "failed", row.Reason is { } said ? $"{problem}\n{said}" : problem, row.CheckedAt);
             return;
         }
-        var back = _store.SaveEnvironment(previous with { State = "deploying", Revision = previous.Spec.Revision, Seen = null });
+        var back = _store.SaveEnvironment(previous with { State = "deploying", Revision = previous.Spec.Revision, Seen = null, HostPort = row.HostPort });
         if (!back.Wanted) Compose(target, project, UpTime, stop, "stop");
-        else if (Up(target, app, back, stop) is not null) problem += "\nThe version before could not be started again.";
+        else if (Up(target, app, ref back, stop) is not null) problem += "\nThe version before could not be started again.";
         if (!stop.IsCancellationRequested) _store.SetState(app.Id, back.Name, "failed", problem, back.CheckedAt);
     }
 
-    // The containers as the row says. A sentence for the caller, or null.
-    private string? Up(DeployTarget target, ExternalApp app, ExternalEnvironment row, CancellationToken stop, ExternalStart how = ExternalStart.Anew)
+    // The containers as the row says, which gets another port when its own is taken. A sentence for the caller, or null.
+    private string? Up(DeployTarget target, ExternalApp app, ref ExternalEnvironment row, CancellationToken stop, ExternalStart how = ExternalStart.Anew)
     {
         const string failed = "It could not be started on the Docker host.";
         if (Values(row) is not { } values) return "The values of its environment cannot be read any more. Deploy it again with all of them.";
@@ -212,20 +213,52 @@ public partial class ExternalAppService
         // An operator may have taken one back since the deploy.
         if (ExternalAppGateway.Reach(row.Spec.Hosts, token.PrivateOrigins) is not { } reach)
             return "One of its hosts is no private origin of the token any more. Deploy it again without it.";
-        try
+        var taken = new HashSet<int>();
+        for (var tries = 1; ; tries++)
         {
-            WriteFile(app, row, new(_store.GetBuild(app.Id, row.Spec.Revision)?.Image ?? "none", row.Spec with { Env = values }, token.Limits, row.HostPort,
-                ExternalAppGateway.Config(row.Spec.Port, null, key, reach.Names, reach.Private), _runtime, token.PrivateOrigins, app.Id));
+            try
+            {
+                WriteFile(app, row, new(_store.GetBuild(app.Id, row.Spec.Revision)?.Image ?? "none", row.Spec with { Env = values }, token.Limits, row.HostPort,
+                    ExternalAppGateway.Config(row.Spec.Port, null, key, reach.Names, reach.Private), _runtime, token.PrivateOrigins, app.Id));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                _log($"external apps: {project}: its compose file could not be written: {e.Message}");
+                return failed;
+            }
+            var made = tries == 1 ? Volume(target, app, project, stop) : new(true, "");
+            // Always anew: compose does not see that only the content of a config changed, and the gateway would go on
+            // with the hosts of before. Unless what runs is to go on: then only what is missing is made or started, or
+            // what has another port now.
+            string[] recreate = how == ExternalStart.Anew ? ["--force-recreate"] : taken.Count == 0 ? ["--no-recreate"] : [];
+            if (made.Ok)
+                made = Compose(target, project, UpTime, stop, ["--file", ComposeFile(app, row.Name), "up", "--detach", .. recreate, "--no-build", "--quiet-pull"]);
+            if (made.Ok) return null;
+            _log($"external apps: {project} was not started: {Without(values.Values.Append(key), made.Log)}");
+            if (stop.IsCancellationRequested || tries == MostTries) return failed;
+            // Something else on that host has it, which began while the app was stopped.
+            if (!PortIsTaken(made.Log)) return failed;
+            taken.Add(row.HostPort);
+            try { row = WithAnotherPort(target, row, taken); }
+            catch (ExternalAppRefused e) { return e.Message; }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            _log($"external apps: {project}: its compose file could not be written: {e.Message}");
-            return failed;
-        }
-        // Made here and not by compose, which would start the app before the folder is its own. With compose's labels,
-        // so that it takes the volume for the one it looks for. Every time: it changes nothing the second time, and a
-        // first deploy may have been cut off before it. One that was cut off can also have left its container, which
-        // "--rm" takes away only after it has run, and its name would be taken.
+    }
+
+    private static bool PortIsTaken(string log) => new[] { "port is already allocated", "address already in use", "Ports are not available" }
+        .Any(said => log.Contains(said, StringComparison.OrdinalIgnoreCase));
+
+    private ExternalEnvironment WithAnotherPort(DeployTarget target, ExternalEnvironment row, HashSet<int> taken)
+    {
+        HashSet<int> used = [.. _usedPorts(target), .. taken];
+        lock (_ports) return _store.SaveEnvironment(row with { HostPort = FreePort(target, used) });
+    }
+
+    // Made here and not by compose, which would start the app before the folder is its own. With compose's labels,
+    // so that it takes the volume for the one it looks for. Every time: it changes nothing the second time, and a
+    // first deploy may have been cut off before it. One that was cut off can also have left its container, which
+    // "--rm" takes away only after it has run, and its name would be taken.
+    private DeployResult Volume(DeployTarget target, ExternalApp app, string project, CancellationToken stop)
+    {
         var label = $"{ExternalAppBuilder.Label}={app.Id}";
         var made = Run(target, UpTime, stop, "volume", "create", "--label", label, "--label", $"com.docker.compose.project={project}",
             "--label", "com.docker.compose.volume=data", project + "_data");
@@ -234,13 +267,7 @@ public partial class ExternalAppService
             made = Run(target, UpTime, stop, "run", "--rm", "--name", project + "-owner", "--label", label, "--network", "none", "--read-only",
                 "--cap-drop", "ALL", "--cap-add", "CHOWN", "--security-opt", "no-new-privileges", "--volume", project + "_data:/data",
                 HostCapabilities.ProbeImage, "chown", User, "/data");
-        // Always anew: compose does not see that only the content of a config changed, and the gateway would go on
-        // with the hosts of before. Unless what runs is to go on: then only what is missing is made or started.
-        if (made.Ok)
-            made = Compose(target, project, UpTime, stop, "--file", ComposeFile(app, row.Name), "up", "--detach", how == ExternalStart.Missing ? "--no-recreate" : "--force-recreate", "--no-build", "--quiet-pull");
-        if (made.Ok) return null;
-        _log($"external apps: {project} was not started: {Without(values.Values.Append(key), made.Log)}");
-        return failed;
+        return made;
     }
 
     private string? Wait(DeployTarget target, ExternalApp app, ExternalEnvironment row, CancellationToken stop)

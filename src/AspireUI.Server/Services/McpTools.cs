@@ -51,7 +51,8 @@ public class McpTools(CatalogService catalog, RunService run, UserStore users, I
     {
         var deploy = new DeployService();
         var proxy = new ProxyService(deploy, Path.Combine(WsRoot(), "_proxy"), Environment.GetEnvironmentVariable("HOSTING_BASE_DOMAIN") ?? "localhost");
-        return new HostingService(Deps(), new PublishService(new CodeGenService()), deploy, proxy, TargetService.FromEnvironment());
+        return new HostingService(Deps(), new PublishService(new CodeGenService()), deploy, proxy, TargetService.FromEnvironment(),
+            externalApps: new ExternalApps.ExternalAppStore(DbPath(), new SecretStore(DbPath())));
     }
 
     [McpServerTool, NeedsPerm(Perm.OpenEditor), Description("List all AspireUI stacks (id, name, resource count).")]

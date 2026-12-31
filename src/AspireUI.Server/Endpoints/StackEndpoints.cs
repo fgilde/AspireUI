@@ -53,7 +53,8 @@ public static class StackEndpoints
         var orchestrator = new OrchestratorService(deployments, publish, targets, secrets);
         var domains = new DomainService(targetStore, secrets, settings);
         domains.ApplySeededNpm(force: string.Equals(Environment.GetEnvironmentVariable("ASPIREUI_SET_FORCE"), "true", StringComparison.OrdinalIgnoreCase));
-        var hosting = new HostingService(deployments, publish, deploy, proxy, targets, orchestrator);
+        var hosting = new HostingService(deployments, publish, deploy, proxy, targets, orchestrator,
+            app.Services.GetRequiredService<ExternalAppStore>());
         var hooks = new HookStore(settings);
         hooks.MigrateCloneHooks(id => store.Get(id)?.Name);
         _ = Task.Run(hosting.ReconcileOnStartup);
