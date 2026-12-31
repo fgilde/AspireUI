@@ -11,7 +11,8 @@ namespace AspireUI.Server.Services.ExternalApps;
 /// <c>AppId</c> is our id of the app, by which its containers and networks are found again.
 /// </summary>
 public record ExternalComposeInput(string Image, ExternalDeploy Deploy, ExternalAppLimits Limits, int HostPort,
-    string Gateway = ExternalAppCompose.ClosedGateway, string? Runtime = null, IReadOnlyList<string>? PrivateOrigins = null, string AppId = "");
+    string Gateway = ExternalAppCompose.ClosedGateway, string? Runtime = null, IReadOnlyList<string>? PrivateOrigins = null, string AppId = "",
+    string User = "", string Inner = "", string Outer = "");
 
 /// <summary>
 /// The only compose file an external app can have. Nothing of it comes from a caller but values, and each of them

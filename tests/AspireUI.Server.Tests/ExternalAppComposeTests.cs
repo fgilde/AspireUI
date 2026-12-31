@@ -11,6 +11,10 @@ public class ExternalAppComposeTests
     internal static ExternalDeploy Deploy(Dictionary<string, string>? env = null, string[]? hosts = null, double? cpus = null, int? memoryMb = null) =>
         new(Revision, 8080, null, hosts ?? [], env ?? [], cpus, memoryMb, null);
 
+    // With what the records give each app and environment.
+    private static string Write(ExternalComposeInput input) =>
+        ExternalAppCompose.Write(input with { User = "100007:100007", Inner = "198.18.0.8/29", Outer = "198.18.0.16/29" });
+
     private static Dictionary<object, object> Parse(string yaml) => new DeserializerBuilder().Build().Deserialize<Dictionary<object, object>>(yaml);
     private static Dictionary<object, object> Map(object node, params string[] path) =>
         path.Aggregate((Dictionary<object, object>)node, (n, key) => (Dictionary<object, object>)n[key]);
@@ -30,7 +34,7 @@ public class ExternalAppComposeTests
     [InlineData("runsc")]
     public void The_compose_file_holds_nothing_but_the_template(string? runtime)
     {
-        var text = ExternalAppCompose.Write(new("ax1:" + Revision, Deploy(new() { ["API_KEY"] = "k" }, ["https://api.example.com", "https://b.example.com", "https://b.example.com"]),
+        var text = Write(new("ax1:" + Revision, Deploy(new() { ["API_KEY"] = "k" }, ["https://api.example.com", "https://b.example.com", "https://b.example.com"]),
             new(), 20001, "line one\nline two\n", runtime, AppId: "of-the-app"));
         var file = Parse(text);
 
@@ -42,7 +46,7 @@ public class ExternalAppComposeTests
             "pull_policy", "read_only", "restart", "security_opt", "tmpfs", "user", "volumes"];
         Assert.Equal(runtime is null ? keys : [.. keys.Append("runtime").Order(StringComparer.Ordinal)], Keys(app));
         if (runtime is not null) Assert.Equal("runsc", app["runtime"]);
-        Assert.Equal(("ax1:" + Revision, "10001:10001", "true", "unless-stopped"), (app["image"], app["user"], app["read_only"], app["restart"]));
+        Assert.Equal(("ax1:" + Revision, "100007:100007", "true", "unless-stopped"), (app["image"], app["user"], app["read_only"], app["restart"]));
         Assert.Equal("never", app["pull_policy"]);
         Assert.Equal(["ALL"], Texts(app["cap_drop"]));
         Assert.Equal(["no-new-privileges:true"], Texts(app["security_opt"]));
@@ -60,7 +64,7 @@ public class ExternalAppComposeTests
 
         var gateway = Map(file, "services", "gateway");
         Assert.Equal(["cap_drop", "configs", "cpus", "image", "labels", "logging", "mem_limit", "networks", "pids_limit", "ports", "restart", "security_opt"], Keys(gateway));
-        Assert.Equal((ExternalAppCompose.GatewayImage, "1", "64m", "64"), (gateway["image"], gateway["cpus"], gateway["mem_limit"], gateway["pids_limit"]));
+        Assert.Equal((ExternalAppCompose.GatewayImage, "0.25", "64m", "64"), (gateway["image"], gateway["cpus"], gateway["mem_limit"], gateway["pids_limit"]));
         Assert.Matches(@"\Ahaproxy:\d+\.\d+\.\d+-alpine@sha256:[0-9a-f]{64}\z", ExternalAppCompose.GatewayImage);
         Assert.Equal(["ALL"], Texts(gateway["cap_drop"]));
         Assert.Equal(["no-new-privileges:true"], Texts(gateway["security_opt"]));
@@ -77,10 +81,16 @@ public class ExternalAppComposeTests
 
         Assert.Equal(["inner", "outer"], Keys(Map(file, "networks")));
         var inner = Map(file, "networks", "inner");
-        Assert.Equal(["driver_opts", "enable_ipv6", "internal", "labels"], Keys(inner));
+        Assert.Equal(["driver_opts", "enable_ipv6", "internal", "ipam", "labels"], Keys(inner));
         Assert.Equal(("true", "false"), (inner["internal"], inner["enable_ipv6"]));
         Assert.Equal("isolated", Assert.Single(Map(inner, "driver_opts"), o => (string)o.Key == "com.docker.network.bridge.gateway_mode_ipv4").Value);
-        Assert.Equal(["labels"], Keys(Map(file, "networks", "outer")));
+        Assert.Equal(["ipam", "labels"], Keys(Map(file, "networks", "outer")));
+        // Addresses of our own: docker has a few dozen networks to give away, for everybody on the host.
+        foreach (var (network, subnet) in new[] { (inner, "198.18.0.8/29"), (Map(file, "networks", "outer"), "198.18.0.16/29") })
+        {
+            Assert.Equal(["config"], Keys(Map(network, "ipam")));
+            Assert.Equal(("subnet", subnet), Assert.Single((Dictionary<object, object>)Assert.Single((List<object>)Map(network, "ipam")["config"])) is var one ? (one.Key, one.Value) : default);
+        }
         foreach (var labelled in new[] { app, gateway, inner, Map(file, "networks", "outer") })
             Assert.Equal(("aspireui.external", "of-the-app"), Assert.Single(Map(labelled, "labels")) is var l ? (l.Key, l.Value) : default);
         Assert.Equal(["data"], Keys(Map(file, "volumes")));
@@ -110,8 +120,8 @@ public class ExternalAppComposeTests
     [InlineData("")]
     public void Values_cannot_leave_their_place(string value)
     {
-        var plain = Parse(ExternalAppCompose.Write(new("i:1", Deploy(new() { ["V"] = "v" }), new(), 20001)));
-        var text = ExternalAppCompose.Write(new("i:1", Deploy(new() { ["V"] = value }), new(), 20001, value));
+        var plain = Parse(Write(new("i:1", Deploy(new() { ["V"] = "v" }), new(), 20001)));
+        var text = Write(new("i:1", Deploy(new() { ["V"] = value }), new(), 20001, value));
         var file = Parse(text);
 
         Assert.Equal(value, Interpolated(Map(file, "services", "app", "environment")["V"]));
@@ -145,7 +155,7 @@ public class ExternalAppComposeTests
     [InlineData("API_KEY")]
     public void A_variables_name_is_written_as_a_text(string name)
     {
-        var text = ExternalAppCompose.Write(new("i:1", Deploy(new() { [name] = "x" }), new(), 20001));
+        var text = Write(new("i:1", Deploy(new() { [name] = "x" }), new(), 20001));
 
         Assert.Contains($"\n      \"{name}\": \"x\"\n", text);
         Assert.Equal("x", Map(Parse(text), "services", "app", "environment")[name]);
@@ -157,7 +167,7 @@ public class ExternalAppComposeTests
         var limits = new ExternalAppLimits(Cpus: 0.5, MemoryMb: 512, Pids: 128);
         string[] Written(double? cpus, int? memory, ExternalAppLimits? of = null)
         {
-            var app = Map(Parse(ExternalAppCompose.Write(new("i:1", Deploy(cpus: cpus, memoryMb: memory), of ?? limits, 20001))), "services", "app");
+            var app = Map(Parse(Write(new("i:1", Deploy(cpus: cpus, memoryMb: memory), of ?? limits, 20001))), "services", "app");
             return [(string)app["cpus"], (string)app["mem_limit"], (string)app["memswap_limit"], (string)app["pids_limit"]];
         }
 
@@ -188,7 +198,21 @@ public class ExternalAppComposeTests
     [InlineData("A\n")]
     [InlineData("A: x\n    privileged")]
     public void Names_of_variables_are_checked_where_they_are_written(string name) =>
-        Assert.Throws<ArgumentException>(() => ExternalAppCompose.Write(new("i:1", Deploy(new() { [name] = "x" }), new(), 20001)));
+        Assert.Throws<ArgumentException>(() => Write(new("i:1", Deploy(new() { [name] = "x" }), new(), 20001)));
+
+    // Whoever forgot them: docker would take addresses of its own, and the app the user of its image.
+    [Theory]
+    [InlineData("", "198.18.0.8/29", "198.18.0.16/29")]
+    [InlineData("0:0", "198.18.0.8/29", "198.18.0.16/29")]
+    [InlineData("10001", "198.18.0.8/29", "198.18.0.16/29")]
+    [InlineData("100007:100007\n    privileged: true", "198.18.0.8/29", "198.18.0.16/29")]
+    [InlineData("100007:100007", "", "198.18.0.16/29")]
+    [InlineData("100007:100007", "198.18.0.8/29", "")]
+    [InlineData("100007:100007", "198.18.0.8/29", "198.18.0.8/29")]
+    [InlineData("100007:100007", "198.18.0.8/29", "0.0.0.0/0")]
+    [InlineData("100007:100007", "198.18.0.8/29", "fd00::/64")]
+    public void Without_a_user_and_networks_of_its_own_nothing_is_written(string user, string inner, string outer) =>
+        Assert.Throws<ArgumentException>(() => ExternalAppCompose.Write(new("i:1", Deploy(), new(), 20001, User: user, Inner: inner, Outer: outer)));
 
     [Theory]
     [InlineData("https://api.example.com", "api.example.com")]
@@ -211,6 +235,6 @@ public class ExternalAppComposeTests
     public void A_host_is_a_name_and_nothing_else(string? origin, string? host)
     {
         Assert.Equal(host, ExternalAppCompose.HostOf(origin));
-        if (host is null) Assert.Throws<ArgumentException>(() => ExternalAppCompose.Write(new("i:1", Deploy(hosts: [origin!]), new(), 20001)));
+        if (host is null) Assert.Throws<ArgumentException>(() => Write(new("i:1", Deploy(hosts: [origin!]), new(), 20001)));
     }
 }

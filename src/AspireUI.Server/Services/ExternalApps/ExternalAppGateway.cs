@@ -119,7 +119,7 @@ public static class ExternalAppGateway
     /// The whole file. <paramref name="hosts"/> are names, reached with TLS on 443. <paramref name="basePath"/> is the
     /// path the app is served under: anything beside it is not passed on, the path itself is not changed.
     /// </summary>
-    public static string Config(int appPort, string? basePath, string key, IReadOnlyList<string> hosts, IReadOnlyList<Uri> privateOrigins)
+    public static string Config(int appPort, string? basePath, string key, IReadOnlyList<string> hosts, IReadOnlyList<Uri> privateOrigins, IReadOnlyList<string>? refused = null)
     {
         Require(appPort is > 0 and <= 65535, "port");
         Require(basePath is null || (basePath.Length <= 200 && Regex.IsMatch(basePath, @"\A(/[A-Za-z0-9_-]+)+\z")), "base path");

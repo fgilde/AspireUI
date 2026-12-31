@@ -242,6 +242,13 @@ public class ExternalAppSweepTests
         Ps(bench, Both(app, state: state, status: status));
         await Sweep(bench).Look();
         Assert.Equal(("failed", "why", "then"), Row(bench, app) is var row ? (row.State, row.Reason, row.CheckedAt) : default);
+        // And what was found stands beside it.
+        Assert.Equal(state switch { "exited" => "It does not run on the Docker host.", "restarting" => "app keeps restarting.", "paused" => "app is paused on the Docker host.", _ => "It does not answer." },
+            Row(bench, app).Seen);
+        bench.Answers["ps "] = new(false, "no");
+        await Sweep(bench).Look();
+        Assert.Equal(("failed", "why"), Row(bench, app) is var silent ? (silent.State, silent.Reason) : default);
+        Assert.StartsWith("Not asked since ", Row(bench, app).Seen);
     }
 
     [Fact]
@@ -513,7 +520,7 @@ public class ExternalAppSweepTests
         var p = Project(app);
         Assert.Equal([$"rm --force {p}-size",
             $"run --rm --name {p}-size --label aspireui.external={app.Id} --network none --read-only --cap-drop ALL --cap-add DAC_READ_SEARCH "
-                + $"--security-opt no-new-privileges --memory 64m --volumes-from {p}-app-1:ro {HostCapabilities.ProbeImage} sh -c du -sk /data 2>/dev/null || echo partial",
+                + $"--security-opt no-new-privileges --memory 64m --volumes-from {p}-app-1:ro {HostCapabilities.ProbeImage} sh -c {bench.Runs.First(r => r.Contains(p + "-size") && r[0] == "run")[^1]}",
             $"compose {p} stop --timeout 5"], bench.Lines.Skip(before));
         var reason = $"The app keeps more than {limit} MB in /data.";
         void IsStopped() => Assert.Equal(("stopped", reason, false, limit), Row(bench, app) is var row ? (row.State, row.Reason, row.Wanted, row.OverMb) : default);
@@ -636,6 +643,146 @@ public class ExternalAppSweepTests
         }
     }
 
+    // Docker answered: it is what the app keeps that made the count run out of time or memory.
+    [Theory]
+    [InlineData("unfinished")]
+    [InlineData("7\t/data\nunfinished")]
+    public async Task An_app_whose_data_cannot_be_counted_is_stopped_after_the_third_time(string says)
+    {
+        const string reason = "Its /data holds too many files to be measured.";
+        using var bench = new Bench(new(DataMb: 10));
+        var app = bench.App();
+        Saved(bench, app, dataMb: 5);
+        Ps(bench, Both(app));
+        var sweep = Sweep(bench);
+        await sweep.Look();
+        void Runs() { Assert.DoesNotContain(bench.Lines, l => l.Contains(" stop")); Assert.Equal(("running", true, null), Row(bench, app) is var row ? (row.State, row.Wanted, row.OverMb) : default); }
+
+        Size(bench, app, new(true, says));
+        for (var i = 0; i < 2; i++) await sweep.Measure();
+        Runs();
+        Size(bench, app, new(true, "1\t/data"));   // in a row
+        await sweep.Measure();
+        Size(bench, app, new(true, says));
+        for (var i = 0; i < 2; i++) await sweep.Measure();
+        Size(bench, app, new(false, "Cannot connect to the Docker daemon"));   // says nothing about the app
+        for (var i = 0; i < 5; i++) await sweep.Measure();
+        Runs();
+        Size(bench, app, new(true, says));
+        await sweep.Measure();
+
+        void IsStopped() => Assert.Equal(("stopped", reason, false, 5), Row(bench, app) is var row ? (row.State, row.Reason, row.Wanted, row.OverMb) : default);
+        IsStopped();
+        Assert.Contains(bench.Log, l => l.Contains("app-1 live") && l.Contains(reason));
+        // As after the data limit: neither a start nor the same limit nor a removal that keeps the data is a way around it.
+        Ps(bench, Both(app, state: "exited", status: "Exited (143) 1 minute ago"));
+        await Sweep(bench).Look();
+        bench.Service.Stop(app, "live");
+        IsStopped();
+        void Refused(Action what) => Assert.Equal((409, "external.data_limit", reason), Assert.Throws<ExternalAppRefused>(what) is var no ? (no.Status, no.Code, no.Message) : default);
+        void Deploy(int mb) => bench.Service.DeployAsync(bench.Token, app, "live", ExternalAppComposeTests.Deploy() with { Revision = Revision('b'), DataMb = mb }, default).GetAwaiter().GetResult();
+        Refused(() => bench.Service.Start(app, "live"));
+        Refused(() => Deploy(5));
+        bench.Service.Remove(app, "live", data: false);
+        Refused(() => Deploy(5));
+        Deploy(6);
+        Assert.Equal(("running", null, null), (await bench.Settled(app)) is var again ? (again.State, again.Reason, again.OverMb) : default);
+    }
+
+    [Fact]
+    public async Task What_was_counted_in_an_unfinished_measurement_counts_when_it_is_over_the_limit()
+    {
+        using var bench = new Bench(new(DataMb: 1));
+        var app = bench.App();
+        Saved(bench, app);
+        Ps(bench, Both(app));
+        var sweep = Sweep(bench);
+        await sweep.Look();
+        Size(bench, app, new(true, "1025\t/data\nunfinished"));
+        await sweep.Measure();
+        Assert.Equal(("stopped", "The app keeps more than 1 MB in /data."), Row(bench, app) is var row ? (row.State, row.Reason) : default);
+    }
+
+    // The first try is a short one; who does not end in it is counted beside the others and not in front of them.
+    [Fact]
+    public async Task An_app_that_takes_long_to_measure_holds_no_other_up()
+    {
+        using var bench = new Bench();
+        var (slow, other) = (bench.App("a-slow"), bench.App("b-other"));
+        foreach (var app in new[] { slow, other }) Saved(bench, app);
+        Ps(bench, Both(slow), Both(other));
+        Size(bench, slow, new(true, "unfinished"));
+        Size(bench, other, new(true, "1\t/data"));
+        using var counting = new ManualResetEventSlim();
+        using var go = new ManualResetEventSlim();
+        bench.Before = (argv, _) =>
+        {
+            if (argv[0] != "run" || !argv.Contains(Project(slow) + "-size") || !argv[^1].Contains("KILL 120 ")) return;
+            counting.Set();
+            go.Wait(TimeSpan.FromSeconds(30));
+        };
+        using var sweep = Sweep(bench, every: Fast);
+        await sweep.StartAsync(default);
+        try
+        {
+            await Until(() => counting.IsSet);
+            int Measured() => bench.Lines.Count(l => l.StartsWith($"run --rm --name {Project(other)}-size"));
+            var before = Measured();
+            await Until(() => Measured() >= before + 2);
+            Assert.False(go.IsSet);
+        }
+        finally { go.Set(); await sweep.StopAsync(default); }
+    }
+
+    // Within five minutes an app can fill what is left.
+    [Fact]
+    public async Task On_a_host_with_little_space_the_data_is_measured_at_once()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        Saved(bench, app);
+        Ps(bench, Both(app));
+        Size(bench, app, new(true, "1\t/data"));
+        bench.Answers["run --rm --name axtest-space"] = new(true, ExternalAppBuildTests.FakeDocker.Disk(4000));
+        using var sweep = Sweep(bench, every: Fast);
+        await sweep.StartAsync(default);
+        try { await Until(() => bench.Lines.Count(l => l.StartsWith($"run --rm --name {Project(app)}-size")) >= 4); }
+        finally { await sweep.StopAsync(default); }
+        Assert.InRange(bench.Lines.Count(l => l.StartsWith(LookLine)), 1, 80);   // every thirtieth would be after ninety
+    }
+
+    // Its gateway alone is not started beside an app nobody can name the version of.
+    [Fact]
+    public async Task An_app_of_an_unknown_version_is_made_anew_and_not_completed()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        bench.Store.SaveEnvironment(Saved(bench, app) with { Revision = "" });
+        Ps(bench, Both(app).Split('\n')[0], Both(app, state: "exited", status: "Exited (0) 1 hour ago").Split('\n')[1]);
+        var sweep = Sweep(bench);
+        await sweep.Look();
+        await sweep.StartAgain();
+        Assert.Contains(" --force-recreate ", Assert.Single(bench.Lines, l => l.Contains(" up ")));
+    }
+
+    // The dialog says that what runs there goes on, also when the host is added again.
+    [Fact]
+    public async Task What_only_lost_its_records_is_no_leftover()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        Saved(bench, app);
+        var gone = new ExternalAppService(bench.Store, bench.Builder, _ => null, bench.Docker, Path.Combine(bench.Root, "run"), _ => [], namePrefix: "axtest-", log: bench.Log.Enqueue);
+        Assert.True(gone.DropRecords(app));
+        Assert.Null(bench.Store.FindApp(app.Id));
+        Ps(bench, Both(app));
+        var sweep = Sweep(bench, new Clock { Now = DateTimeOffset.UtcNow.AddHours(1) });
+        var before = bench.Runs.Count;
+        await sweep.Look(everywhere: true);
+        await sweep.TidyUp();
+        Assert.DoesNotContain(bench.Lines.Skip(before), Destroys);
+    }
+
     // Files that vanish while they are counted make it less, never more.
     [Fact]
     public async Task What_was_counted_is_enough_when_it_is_over_the_limit()
@@ -684,7 +831,7 @@ public class ExternalAppSweepTests
         bench.Before = (argv, _) =>
         {
             if (argv.Contains("up")) { up.Set(); go.Wait(TimeSpan.FromSeconds(20)); }
-            if (!argv[^1].StartsWith("du ") || up.IsSet) return;
+            if (!argv[^1].Contains("du -sk /data") || up.IsSet) return;
             bench.Store.SaveToken(bench.Token with { Limits = new(DataMb: 30) });
             Bench.Once(() => bench.Service.DeployAsync(bench.Store.FindToken(bench.Token.Id)!, app, "live", ExternalAppComposeTests.Deploy() with { Revision = Revision('b') }, default)).GetAwaiter().GetResult();
             up.Wait(TimeSpan.FromSeconds(20));

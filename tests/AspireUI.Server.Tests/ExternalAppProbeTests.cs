@@ -26,6 +26,7 @@ public class ExternalAppProbeTests
             ["app"] = new(true, "alias\ngetent\narping\ntcp\ndone"),
             ["other"] = new(true, "asked-name\ndone"),
             ["builder"] = new(true, "done"),
+            ["bridge"] = new(true, "bridge"),
         };
 
         public List<string> Log { get; } = [];
@@ -40,6 +41,7 @@ public class ExternalAppProbeTests
             var key = argv[0] switch
             {
                 "run" => argv[Array.IndexOf(argv, "--name") + 1].Split('-')[^1],
+                "network" when argv[^1] == "bridge" => "bridge",
                 "network" => $"network {argv[1]}",
                 _ => argv[0],
             };
@@ -221,7 +223,7 @@ public class ExternalAppProbeTests
         var probe = host.Probe;
 
         await probe.Check(Local);
-        host.Clock.Now += TimeSpan.FromDays(1);
+        host.Clock.Now += TimeSpan.FromMinutes(59);
         await probe.Check(Local);
         Assert.Equal(1, host.Asked);
         await probe.Check(Local with { Id = "box" });
@@ -230,6 +232,42 @@ public class ExternalAppProbeTests
         Assert.Equal(3, host.Asked);
         await probe.Check(Local with { UpdatedAt = "changed" });
         Assert.Equal(4, host.Asked);
+    }
+
+    // Docker can be changed without anybody telling AspireUI.
+    [Theory]
+    [InlineData("compose", "2.40.3")]
+    [InlineData("compose", "2.20.0")]
+    public async Task An_answer_is_good_for_an_hour(string question, string log)
+    {
+        var host = new FakeHost();
+        host.Answers[question] = new(true, log);
+        var probe = host.Probe;
+        await probe.Check(Local);
+        host.Clock.Now += TimeSpan.FromMinutes(61);
+        await probe.Check(Local);
+        Assert.Equal(2, host.Asked);
+    }
+
+    // The proxy of a build has its way out through it.
+    [Fact]
+    public void A_host_without_dockers_default_network_is_a_no()
+    {
+        var result = With("bridge", false, "Error response from daemon: network bridge not found", out var host);
+
+        Assert.False(result.Ok);
+        Assert.Contains("default network \"bridge\"", result.Reason);
+        Assert.DoesNotContain(host.Runs, r => r.StartsWith("run "));
+    }
+
+    [Fact]
+    public void With_a_setting_that_cannot_be_read_no_host_qualifies()
+    {
+        var host = new FakeHost();
+        var probe = new ExternalAppProbe((_, _, argv) => { host.Runs.Add(argv[0]); return new(true, ""); }, misconfigured: "The setting is wrong.");
+
+        Assert.Equal((false, "The setting is wrong."), probe.Ask(Local) is var no ? (no.Ok, no.Reason) : default);
+        Assert.Empty(host.Runs);
     }
 
     // An outage is no verdict on the host, and a host that lets a container out does not mend by waiting.

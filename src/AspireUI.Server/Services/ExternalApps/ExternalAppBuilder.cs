@@ -123,7 +123,7 @@ public class ExternalAppBuilder
     /// <param name="targets">The Docker host of a token's target id; null when it is gone.</param>
     /// <param name="root">A folder of its own: it is emptied at the start.</param>
     public ExternalAppBuilder(ExternalAppStore store, Func<string?, DeployTarget?> targets, ExternalDocker docker, string root,
-        string namePrefix = NamePrefix, TimeSpan? minute = null, Action<string>? log = null)
+        string namePrefix = NamePrefix, TimeSpan? minute = null, Action<string>? log = null, IReadOnlyList<string>? refused = null)
     {
         (_store, _targets, _docker, _root, _prefix) = (store, targets, docker, Path.GetFullPath(root), namePrefix);
         _minute = minute ?? TimeSpan.FromMinutes(1);
@@ -171,6 +171,8 @@ public class ExternalAppBuilder
     {
         lock (_gate) return _jobs.Count(j => j.App.Id == appId) >= MaxUnfinished;
     }
+
+    public IDisposable TakePlace(string appId) => new CancellationTokenSource();
 
     public static ExternalAppRefused Full() =>
         new(StatusCodes.Status409Conflict, "external.limit", "Other builds of this app are waiting. Try again when one has ended.");

@@ -16,7 +16,7 @@ public record ExternalProbeResult(bool Ok, string? Reason, string? Detail = null
 /// the host. Whatever cannot be shown to work is a no.
 /// </summary>
 public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> docker, string namePrefix = ExternalAppProbe.NamePrefix,
-    TimeProvider? time = null, Action<string>? log = null, string? runtime = null)
+    TimeProvider? time = null, Action<string>? log = null, string? runtime = null, string? misconfigured = null)
 {
     public const string NamePrefix = "aspireui-probe-";
 

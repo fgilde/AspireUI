@@ -149,7 +149,9 @@ public class ExternalAppServiceTests
             $"volume create --label aspireui.external={app.Id} --label com.docker.compose.project={p} --label com.docker.compose.volume=data {p}_data",
             $"rm --force {p}-owner",
             $"run --rm --name {p}-owner --label aspireui.external={app.Id} --network none --read-only --cap-drop ALL --cap-add CHOWN --security-opt no-new-privileges "
-                + $"--volume {p}_data:/data {HostCapabilities.ProbeImage} chown 10001:10001 /data",
+                + $"--volume {p}_data:/data {HostCapabilities.ProbeImage} chown 100001:100001 /data",
+            // Networks of before could have other addresses.
+            $"compose {p} down --timeout 5 --remove-orphans", $"network rm --force {p}_inner {p}_outer",
             $"compose {p} up --detach --force-recreate --no-build --quiet-pull",
         ], bench.Lines.Skip(2));
         Assert.Contains("df -Pk", bench.Lines.ElementAt(1));
@@ -161,6 +163,103 @@ public class ExternalAppServiceTests
         var file = Assert.Single(Directory.GetFiles(Path.Combine(bench.Root, "run"), "*", SearchOption.AllDirectories));
         Assert.Equal(bench.Runs.Last()[4], file);
         if (!OperatingSystem.IsWindows()) Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(file));
+    }
+
+    private static List<string> Subnets(string file) => [.. Regex.Matches(file, "subnet: \"([^\"]+)\"").Select(m => m.Groups[1].Value)];
+
+    // Docker counts some things of the kernel per user and has few networks to give away: both are shared by all tenants.
+    [Fact]
+    public async Task Each_app_has_a_user_and_each_environment_networks_of_its_own()
+    {
+        using var bench = new Bench();
+        var (one, two) = (bench.App("one"), bench.App("two"));
+        string User() => Regex.Match(bench.Up.Last(), "user: \"([^\"]+)\"").Groups[1].Value;
+        async Task<(string User, List<string> Subnets)> Deployed(ExternalApp app, char revision, string environment)
+        {
+            Assert.Equal("running", (await bench.Deployed(app, revision, environment)).State);
+            Assert.EndsWith($" chown {User()} /data", bench.Lines.Last(l => l.Contains("-owner --label")));
+            return (User(), Subnets(bench.Up.Last()));
+        }
+        var (live, preview, other) = (await Deployed(one, 'a', "live"), await Deployed(one, 'a', "preview"), await Deployed(two, 'a', "live"));
+
+        Assert.Equal((live.User, true), (preview.User, live.User != other.User));
+        Assert.All(new[] { live.User, other.User }, u => Assert.Matches(@"\A1000\d\d:1000\d\d\z", u));
+        List<string> all = [.. live.Subnets, .. preview.Subnets, .. other.Subnets];
+        Assert.Equal(6, all.Distinct().Count());
+        Assert.All(all, s => Assert.Matches(@"\A198\.18\.0\.\d+/29\z", s));
+
+        // They stay with the environment, and are free again when it is gone.
+        var downs = bench.Lines.Count(l => l.Contains(" down "));
+        Assert.Equal(live.Subnets, (await Deployed(one, 'b', "live")).Subnets);
+        Assert.Equal(downs, bench.Lines.Count(l => l.Contains(" down ")));
+        bench.Service.Remove(one, "live", data: false);
+        Assert.Equal(live.Subnets, (await Deployed(two, 'a', "preview")).Subnets);
+        var (user, subnets) = await Deployed(one, 'a', "live");
+        Assert.Equal(live.User, user);   // its /data belongs to that number
+        Assert.Empty(subnets.Intersect(all));
+    }
+
+    [Theory]
+    [InlineData("failed to create network ax_inner: Error response from daemon: invalid pool request: Pool overlaps with other one on this address space")]
+    [InlineData("Error response from daemon: cannot create network 1 (br-1): conflicts with network 2 (br-2): networks have overlapping IPv4")]
+    public async Task Addresses_another_network_has_are_left_out(string said)
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        bench.Answers["network ls"] = new(true, "n1\nn2\nn3");
+        bench.Answers["network inspect"] = new(true, "172.17.0.0/16 \n\n198.18.0.0/24 fd00::/64 \n");
+        var ups = 0;
+        bench.Before = (argv, _) =>
+        {
+            if (!argv.Contains("up")) return;
+            if (++ups == 1) bench.Answers["compose up"] = new(false, said); else bench.Answers.TryRemove("compose up", out _);
+        };
+
+        Assert.Equal("running", (await bench.Deployed(app, 'a')).State);
+
+        Assert.Equal(["198.18.1.0/29", "198.18.1.8/29"], Subnets(bench.Up.Last()));
+        // What the first try has made goes before the second: it has the old addresses.
+        var lines = bench.Lines.ToList();
+        Assert.InRange(lines.FindLastIndex(l => l.StartsWith("network rm --force")), lines.FindIndex(l => l.Contains(" up ")), lines.FindLastIndex(l => l.Contains(" up ")));
+    }
+
+    [Fact]
+    public async Task Without_addresses_an_app_says_so_and_does_not_run()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        bench.Answers["compose up"] = new(false, "could not find an available, non-overlapping IPv4 address pool among the defaults to assign to the network");
+
+        var row = await bench.Deployed(app, 'a');
+
+        Assert.Equal(("failed", "The Docker host has no free network addresses for this app. An administrator of AspireUI can give external apps another range."), (row.State, row.Reason));
+        Assert.InRange(bench.Lines.Count(l => l.Contains(" up ")), 2, 10);
+    }
+
+    // The token is read before the probe and the question for space, which take their time.
+    [Fact]
+    public async Task A_token_revoked_while_its_deploy_waits_deploys_nothing()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        bench.Before = (argv, _) => { if (argv.Contains("df")) bench.Store.DeleteToken(bench.Token.Id); };
+
+        var refused = await Assert.ThrowsAsync<ExternalAppRefused>(() => bench.Service.DeployAsync(bench.Token, app, "live", ExternalAppComposeTests.Deploy(), default));
+
+        Assert.Equal((401, "external.unauthorized"), (refused.Status, refused.Code));
+        Assert.Null(bench.Store.GetEnvironment(app.Id, "live"));
+        await Task.Delay(100);
+        Assert.Empty(bench.Up);
+    }
+
+    // What listens at localhost inside a container is not docker, and it would get the key and the request.
+    [Fact]
+    public void In_a_container_the_gateway_of_its_network_is_asked_and_not_localhost()
+    {
+        Assert.Equal(["localhost"], ExternalAppService.OwnAddresses(false, ["eth0"], ["172.17.0.1"]));
+        Assert.Equal(["172.17.0.1"], ExternalAppService.OwnAddresses(true, ["lo", "eth0"], ["172.17.0.1"]));
+        Assert.Equal(["localhost"], ExternalAppService.OwnAddresses(true, ["lo", "eth0"], []));
+        Assert.Equal(["localhost"], ExternalAppService.OwnAddresses(true, ["eth0", "docker0"], ["192.168.1.1"]));   // the network of the host
     }
 
     [Fact]

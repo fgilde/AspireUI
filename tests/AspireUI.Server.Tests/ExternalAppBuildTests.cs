@@ -299,6 +299,157 @@ public class ExternalAppBuildTests
         }
     }
 
+    // One look before it is not enough: a step can write whatever it likes for minutes.
+    [Theory]
+    [InlineData(4000L, "The Docker host ran out of space during the build.")]
+    [InlineData(null, "The free space of the Docker host could not be read during the build.")]
+    public async Task A_build_ends_when_the_docker_host_runs_out_of_space(long? leftMb, string reason)
+    {
+        using var bench = new Bench(new ExternalAppLimits(BuildMinutes: 20));
+        var app = bench.App();
+        var ended = false;
+        bench.Docker.Build = (_, _, stop) =>
+        {
+            bench.Docker.Answers["run --rm"] = leftMb is { } left ? new(true, FakeDocker.Disk(100_000, left)) : new(false, "no");
+            ended = stop.WaitHandle.WaitOne(TimeSpan.FromSeconds(5));
+            return new(false, "stopped");
+        };
+
+        bench.Enqueue(app, Revision('a'));
+        var build = await bench.Ended(app, Revision('a'));
+
+        Assert.Equal(("failed", reason, true), (build.State, build.Error, ended));
+        await Until(() => bench.Docker.Lines.Contains($"volume rm --force axtest-{app.Id[..12]}-cache"));
+    }
+
+    [Fact]
+    public async Task A_question_for_space_that_failed_once_ends_no_build()
+    {
+        using var bench = new Bench(new ExternalAppLimits(BuildMinutes: 20));
+        var app = bench.App();
+        var good = bench.Docker.Answers["run --rm"];
+        bench.Docker.Build = (_, _, stop) =>
+        {
+            var asked = 0;
+            bench.Docker.Before = argv => { if (argv.Contains("df")) bench.Docker.Answers["run --rm"] = ++asked % 2 == 1 ? new(false, "no") : good; };
+            for (var i = 0; i < 500 && asked < 5; i++) if (stop.WaitHandle.WaitOne(20)) return new(false, "stopped");
+            return new(asked >= 5, "nobody asked");
+        };
+
+        bench.Enqueue(app, Revision('a'));
+
+        Assert.Equal(("succeeded", null), await bench.Ended(app, Revision('a')) is var build ? (build.State, build.Error) : default);
+    }
+
+    [Fact]
+    public async Task The_network_of_a_build_has_addresses_of_its_own_while_it_lasts()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        bench.Store.Subnets(bench.App("other").Id, ["live-inner", "live-outer"], [], out _);
+        bench.Docker.Answers["network ls"] = new(true, "n1");
+        bench.Docker.Answers["network inspect"] = new(true, "198.18.0.16/28 ");
+        var tries = 0;
+        bench.Docker.Before = argv =>
+        {
+            if (argv is ["network", "create", ..]) bench.Docker.Answers["network create"] = ++tries == 1 ? new(false, "Pool overlaps with other one on this address space") : new(true, "id");
+        };
+
+        foreach (var revision in "ab")
+        {
+            bench.Enqueue(app, Revision(revision));
+            Assert.Equal("succeeded", (await bench.Ended(app, Revision(revision))).State);
+        }
+
+        // Without the others; at the second one, which overlaps with something, it asked docker for the rest.
+        Assert.Equal(["198.18.0.16/29", "198.18.0.32/29", "198.18.0.16/29"],
+            bench.Docker.Runs.Where(r => r.Argv is ["network", "create", ..]).Select(r => Assert.Single(After(r.Argv, "--subnet"))));
+    }
+
+    [Fact]
+    public async Task A_build_without_addresses_says_so()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        bench.Docker.Answers["network create"] = new(false, "all predefined address pools have been fully subnetted; networks have overlapping IPv4");
+
+        bench.Enqueue(app, Revision('a'));
+
+        Assert.StartsWith("The Docker host has no free network addresses", (await bench.Ended(app, Revision('a'))).Error);
+    }
+
+    [Fact]
+    public async Task The_proxy_of_a_build_refuses_more_ranges_when_told_to()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        var builder = new ExternalAppBuilder(bench.Store, _ => new("local", "This machine", TargetKind.Local), bench.Docker.Run, Path.Combine(bench.Root, "other"), "axtest-",
+            log: bench.Log.Enqueue, refused: ["203.0.112.0/22", "2001:db8:1::/48"]);
+        builder.Enqueue(app, bench.Token, Revision('a'), bench.Upload());
+        await bench.Ended(app, Revision('a'));
+
+        var config = Assert.Single(After(bench.Docker.Runs.Single(r => r.Argv.Contains(ExternalAppBuilder.ProxyImage)).Argv, "--env"));
+        Assert.Contains("\nacl private dst 203.0.112.0/22\nacl private dst 2001:db8:1::/48\n", config);
+        Assert.True(config.IndexOf("203.0.112.0/22", StringComparison.Ordinal) < config.IndexOf("http_access deny private", StringComparison.Ordinal));
+    }
+
+    // Uploads take their time too, and each of them writes to the disk of this server.
+    [Fact]
+    public async Task Uploads_count_with_the_builds_of_an_app()
+    {
+        using var bench = new Bench();
+        var (app, other) = (bench.App(), bench.App("other"));
+        using var go = new ManualResetEventSlim();
+        bench.Docker.Build = (_, _, _) => { go.Wait(TimeSpan.FromSeconds(20)); return new(true, ""); };
+        bench.Enqueue(app, Revision('a'));
+        var two = bench.Builder.TakePlace(app.Id);
+        using var three = bench.Builder.TakePlace(app.Id);
+
+        Assert.Equal((409, "external.limit"), Assert.Throws<ExternalAppRefused>(() => bench.Builder.TakePlace(app.Id)) is var no ? (no.Status, no.Code) : default);
+        bench.Builder.TakePlace(other.Id).Dispose();
+        two.Dispose();
+        two.Dispose();   // once is once
+        using var again = bench.Builder.TakePlace(app.Id);
+        Assert.Throws<ExternalAppRefused>(() => bench.Builder.TakePlace(app.Id));
+        go.Set();
+        await bench.Ended(app, Revision('a'));
+    }
+
+    // One application with many apps would keep all others waiting for hours.
+    [Fact]
+    public async Task Tokens_take_turns_in_the_queue()
+    {
+        using var bench = new Bench();
+        var token = bench.Store.CreateToken("billing", new(), [], null).Token;
+        var theirs = new ExternalApp(ExternalAppStore.NewAppId(), token.Id, "app-1", "Bills", "kim", new Dictionary<string, string>(), []);
+        bench.Store.SaveApp(theirs);
+        var (one, two) = (bench.App("one"), bench.App("two"));
+        using var go = new ManualResetEventSlim();
+        var order = new ConcurrentQueue<string>();
+        bench.Docker.Build = (argv, _, _) => { go.Wait(TimeSpan.FromSeconds(20)); order.Enqueue(After(argv, "-t").Single()); return new(true, ""); };
+        foreach (var app in new[] { one, two }) foreach (var c in "ab") bench.Enqueue(app, Revision(c));
+        await Until(() => bench.Docker.Lines.Any(l => l.StartsWith("buildx build")));
+        foreach (var c in "ab") bench.Builder.Enqueue(theirs, token, Revision(c), bench.Upload());
+        go.Set();
+        await Until(() => order.Count == 6);
+
+        string Of(ExternalApp app, char c) => $"axtest-{app.Id[..12]}:{Revision(c)}";
+        Assert.Equal([Of(one, 'a'), Of(theirs, 'a'), Of(one, 'b'), Of(theirs, 'b'), Of(two, 'a'), Of(two, 'b')], order);
+    }
+
+    [Fact]
+    public void A_build_of_a_token_that_was_revoked_meanwhile_is_not_taken()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        bench.Store.DeleteToken(bench.Token.Id);
+
+        Assert.Equal((401, "external.unauthorized"), Assert.Throws<ExternalAppRefused>(() => bench.Enqueue(app, Revision('a'))) is var no ? (no.Status, no.Code) : default);
+
+        Assert.Empty(bench.Store.ListBuilds(app.Id));
+        Assert.Empty(Directory.GetDirectories(bench.Root, "upload-*"));
+    }
+
     // Two revisions that begin alike are two images.
     [Fact]
     public async Task The_image_carries_the_whole_revision()
@@ -996,6 +1147,46 @@ public class ExternalAppBuildEndpointTests(ExternalAppFactory f) : IClassFixture
             Assert.Empty(store.ListBuilds(store.Find(token.Id, "app-1")!.Id));
         }
         finally { f.Builds.Answers["run --rm"] = good; }
+    }
+
+    // All of them passed the look at the queue: none is in it yet.
+    [Fact]
+    public async Task More_uploads_at_once_than_an_app_may_have_builds_are_refused()
+    {
+        var (token, secret) = f.Services.GetRequiredService<ExternalAppStore>().CreateToken("slow", new(), [], null);
+        f.Services.GetRequiredService<ExternalAppStore>().SaveApp(new(ExternalAppStore.NewAppId(), token.Id, "app-1", "Orders", "kim", new Dictionary<string, string>(), []));
+        using var body = new Slow();
+        Task<HttpContext> Send(char revision) => f.Server.SendAsync(ctx =>
+        {
+            ctx.Request.Method = "POST";
+            ctx.Request.Path = "/api/external/apps/app-1/builds/" + new string(revision, 64);
+            ctx.Request.Headers["X-AspireUI-Token"] = secret;
+            ctx.Request.ContentType = "application/zip";
+            ctx.Request.Body = body;
+        });
+        var three = "abc".Select(Send).ToList();
+        for (var i = 0; i < 1000 && body.Reading < 3; i++) await Task.Delay(20);
+        Assert.Equal(3, body.Reading);
+
+        var fourth = Send('d');
+        var ended = await Task.WhenAny(fourth, Task.Delay(TimeSpan.FromSeconds(10)));
+        body.End.TrySetResult();
+        Assert.Same(fourth, ended);
+        Assert.Equal(409, (await fourth).Response.StatusCode);
+        Assert.All(await Task.WhenAll(three), c => Assert.Equal(422, c.Response.StatusCode));
+    }
+
+    private sealed class Slow : MemoryStream
+    {
+        private int _reading;
+        public int Reading => _reading;
+        public TaskCompletionSource End { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken stop = default)
+        {
+            Interlocked.Increment(ref _reading);
+            await End.Task;
+            throw new Microsoft.AspNetCore.Http.BadHttpRequestException("broken", 400);
+        }
     }
 
     // An upload that breaks off or is too slow is not one that is too large.

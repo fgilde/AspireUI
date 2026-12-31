@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -21,7 +22,7 @@ public class ExternalAppStore
     private readonly SecretStore _secrets;
     private readonly Lock _writes = new();
 
-    public ExternalAppStore(string dbPath, SecretStore secrets)
+    public ExternalAppStore(string dbPath, SecretStore secrets, IPNetwork? networks = null)
     {
         _connString = $"Data Source={dbPath}";
         _secrets = secrets;
@@ -371,6 +372,14 @@ public class ExternalAppStore
         Query("SELECT external_id,removed_at,over_mb FROM external_removed WHERE app_id=$a AND name=$n",
             r => new ExternalRemoved(r.GetString(0), DateTimeOffset.Parse(r.GetString(1), CultureInfo.InvariantCulture), r.IsDBNull(2) ? null : r.GetInt32(2)),
             ("$a", appId), ("$n", name)).FirstOrDefault();
+
+    // ---- users and networks
+
+    public int Uid(string appId) => 10001;
+
+    public IReadOnlyList<string>? Subnets(string appId, IReadOnlyList<string> names, IReadOnlyCollection<IPNetwork> avoid, out bool made) { made = false; return []; }
+
+    public void FreeSubnets(string appId, string prefix) { }
 
     // ---- secrets
 

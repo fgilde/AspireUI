@@ -419,6 +419,35 @@ public class ExternalAppAdminTests(ExternalAppFactory f) : IClassFixture<Externa
         finally { f.Builds.Compose = (_, _) => new(true, ""); }
     }
 
+    // One token must not take all of this server's threads, processes and memory.
+    [Fact]
+    public async Task A_token_gets_eight_answers_at_a_time_and_its_visitors_are_not_counted()
+    {
+        var (_, _, caller, _) = await Running();
+        var (_, _, other, _) = await Running();
+        var reading = 0;
+        using var go = new ManualResetEventSlim();
+        f.Builds.Compose = (argv, _) => { if (argv.Contains("logs")) { Interlocked.Increment(ref reading); go.Wait(TimeSpan.FromSeconds(60)); } return new(true, ""); };
+        try
+        {
+            const string live = "/api/external/apps/app-1/environments/live/";
+            var eight = Enumerable.Range(0, 8).Select(_ => caller.GetAsync(live + "logs")).ToList();
+            for (var i = 0; i < 2000 && reading < 8; i++) await Task.Delay(20);
+            Assert.Equal(8, reading);
+
+            var ninth = await caller.GetAsync("/api/external/apps");
+            Assert.Equal("This token has 8 requests open already. Try again when one of them is answered.", await Expect(HttpStatusCode.TooManyRequests, "external.busy", ninth));
+            Assert.Equal(TimeSpan.FromSeconds(1), ninth.Headers.RetryAfter!.Delta);
+            Assert.Equal(HttpStatusCode.OK, (await other.GetAsync("/api/external/apps")).StatusCode);
+            Assert.NotEqual(HttpStatusCode.TooManyRequests, (await caller.GetAsync(live + "proxy/")).StatusCode);
+
+            go.Set();
+            Assert.All(await Task.WhenAll(eight), a => Assert.Equal(HttpStatusCode.OK, a.StatusCode));
+            Assert.Equal(HttpStatusCode.OK, (await caller.GetAsync("/api/external/apps")).StatusCode);
+        }
+        finally { go.Set(); f.Builds.Compose = (_, _) => new(true, ""); }
+    }
+
     // ---- a Docker host that goes
 
     /// <summary>A Docker host of its own; nothing asks it, docker is a fake here.</summary>

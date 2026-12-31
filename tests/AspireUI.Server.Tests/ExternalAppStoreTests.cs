@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text;
 using AspireUI.Server.Models;
 using AspireUI.Server.Services;
@@ -122,6 +123,89 @@ public class ExternalAppStoreTests
 
         Assert.Empty(store.ListEnvironments(app.Id));
         Assert.DoesNotContain("plain-gateway-key", Raw(db));
+    }
+
+    [Fact]
+    public void Networks_get_the_lowest_free_slices_and_give_them_back()
+    {
+        var (_, db) = Fresh();
+        ExternalAppStore In(string range) => new(db, new SecretStore(db), IPNetwork.Parse(range));
+        var store = In("10.9.0.0/27");   // four of them
+        var token = Token(store);
+        var (one, two) = (App(token.Id), App(token.Id, "app-2"));
+        store.SaveApp(one);
+        store.SaveApp(two);
+        string? Of(ExternalApp app, string environment, bool made, ExternalAppStore? of = null, params string[] avoid)
+        {
+            var subnets = (of ?? store).Subnets(app.Id, [environment + "-inner", environment + "-outer"], [.. avoid.Select(IPNetwork.Parse)], out var isNew);
+            if (subnets is not null) Assert.Equal(made, isNew);
+            return subnets is null ? null : string.Join(' ', subnets);
+        }
+
+        Assert.Equal("10.9.0.0/29 10.9.0.8/29", Of(one, "live", true));
+        Assert.Equal("10.9.0.0/29 10.9.0.8/29", Of(one, "live", false));
+        Assert.Equal("10.9.0.16/29 10.9.0.24/29", Of(two, "live", true));
+        Assert.Null(Of(two, "preview", true));   // all or none
+        Assert.Equal(4L, Sql(db, "SELECT count(*) FROM external_networks"));
+
+        store.SaveEnvironment(Environment(store, one.Id));
+        store.DeleteEnvironment(one.Id, "live", data: false);
+        Assert.Null(Of(two, "preview", true, null, "10.9.0.4/30"));   // somebody else has a part of it
+        Assert.Equal("10.9.0.0/29 10.9.0.8/29", Of(two, "preview", true));
+        store.DeleteApp(two.Id);
+        Assert.Equal(0L, Sql(db, "SELECT count(*) FROM external_networks"));
+
+        // With another range an environment moves there, and those of the other one count for nothing.
+        Assert.Equal("10.9.0.0/29 10.9.0.8/29", Of(one, "live", true));
+        Assert.Equal("192.168.200.0/29 192.168.200.8/29", Of(one, "live", true, In("192.168.200.0/24")));
+        Assert.Equal(2L, Sql(db, "SELECT count(*) FROM external_networks"));
+    }
+
+    [Fact]
+    public void The_number_of_an_app_is_never_given_to_another_one()
+    {
+        var (store, db) = Fresh();
+        var token = Token(store);
+        var numbers = new List<int>();
+        for (var i = 0; i < 3; i++)
+        {
+            var app = App(token.Id, "app-" + i);
+            store.SaveApp(app);
+            numbers.Add(store.Uid(app.Id));
+            Assert.Equal(numbers[^1], new ExternalAppStore(db, new SecretStore(db)).Uid(app.Id));
+            store.DeleteApp(app.Id);   // its data may still be there
+        }
+        Assert.Equal([100001, 100002, 100003], numbers);
+    }
+
+    // Everything in the range has to be refused as a destination, or a declared host could hide behind an app.
+    [Theory]
+    [InlineData(null, "198.18.0.0/15")]
+    [InlineData(" ", "198.18.0.0/15")]
+    [InlineData(" 10.200.0.0/16 ", "10.200.0.0/16")]
+    [InlineData("172.31.0.0/20", "172.31.0.0/20")]
+    [InlineData("192.168.0.0/16", "192.168.0.0/16")]
+    [InlineData("100.64.0.0/10", "100.64.0.0/10")]
+    [InlineData("203.0.113.0/24", null)]
+    [InlineData("172.0.0.0/8", null)]
+    [InlineData("0.0.0.0/0", null)]
+    [InlineData("10.200.0.1/16", null)]
+    [InlineData("10.200.0.0/29", null)]   // too small for a single app
+    [InlineData("10.200.0.0", null)]
+    [InlineData("fd00::/64", null)]
+    [InlineData("::ffff:10.0.0.0/112", null)]
+    [InlineData("10.0.0.0/16;10.1.0.0/16", null)]
+    [InlineData("no", null)]
+    public void The_range_of_the_networks_is_a_private_one(string? setting, string? range) =>
+        Assert.Equal(range, ExternalAppNetworks.Range(setting)?.ToString());
+
+    [Fact]
+    public void More_ranges_can_be_refused()
+    {
+        Assert.Empty(ExternalAppNetworks.Refused(null)!);
+        Assert.Equal(["203.0.112.0/22", "2001:db8:1::/48"], ExternalAppNetworks.Refused(" 203.0.112.0/22 ; 2001:db8:1::/48,")!);
+        foreach (var bad in new[] { "203.0.112.1/22", "example.com", "203.0.112.0", "203.0.112.0/22\n  default", "::ffff:0:0/96", "::ffff:1.2.3.0/120", "0.0.0.0/0", "::/0" })
+            Assert.Null(ExternalAppNetworks.Refused(bad));
     }
 
     // Another application may ask for the list every few seconds.

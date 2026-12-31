@@ -315,6 +315,12 @@ public class ExternalAppEndpointTests(ExternalAppFactory f) : IClassFixture<Exte
         { "app", """{"name":"a","owner":"b","labels":{"x":"\u001b[2J"}}""" },
         { "app", """{"name":"a","owner":"b","keep":["latest"]}""" },
         { "app", """{"name":"a","owner":"b","keep":[null]}""" },
+        { "app", $$"""{"name":"a","owner":"b","keep":[{{string.Join(',', Enumerable.Range(0, 11).Select(i => $"\"{i:x64}\""))}}]}""" },
+        // Seen by nobody, and what stands behind them is read the other way round.
+        { "app", """{"name":"a\u202egpj.exe","owner":"b"}""" },
+        { "app", """{"name":"a","owner":"b\u200b"}""" },
+        { "app", """{"name":"a","owner":"\udb40\udc41b"}""" },
+        { "app", """{"name":"a","owner":"b","labels":{"x":"\u2066y"}}""" },
         { "app", $$"""{"name":"a","owner":"b","more":"{{new string('n', 70_000)}}"}""" },
     };
 

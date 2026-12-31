@@ -57,6 +57,17 @@ public class ExternalAppGatewayTests
 
         """.ReplaceLineEndings("\n");
 
+    // A network that uses public addresses inside.
+    [Fact]
+    public void More_ranges_are_refused_when_an_operator_says_so()
+    {
+        var config = ExternalAppGateway.Config(5000, null, Key, ["api.example.com"], [], ["203.0.112.0/22", "2001:db8:1::/48"]);
+
+        const string acl = "  acl refused_address var(sess.address) -m ip ";
+        Assert.Contains(Ranges + acl + "203.0.112.0/22\n" + acl + "2001:db8:1::/48\n  tcp-request content reject unless { req.ssl_hello_type 1 }\n", config);
+        Assert.Throws<ArgumentException>(() => ExternalAppGateway.Config(5000, null, Key, ["api.example.com"], [], ["203.0.112.0/22\n  default"]));
+    }
+
     [Fact]
     public void The_config_names_exactly_the_declared_hosts()
     {
