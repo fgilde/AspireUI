@@ -114,22 +114,22 @@ public class ExternalAppGatewayTests
               tcp-request content reject unless { var(sess.address) -m found }
               tcp-request content reject if refused_address !of_operator
               tcp-request content set-dst var(sess.address)
-              default_backend tls443
-            backend tls443
+              default_backend to_tls443
+            backend to_tls443
               mode tcp
               server resolved 0.0.0.0:443
             frontend plain8080
               mode tcp
               bind :8080
-              default_backend plain8080
-            backend plain8080
+              default_backend to_plain8080
+            backend to_plain8080
               mode tcp
               server origin 192.168.1.5:8080
             frontend plain9000
               mode tcp
               bind :9000
-              default_backend plain9000
-            backend plain9000
+              default_backend to_plain9000
+            backend to_plain9000
               mode tcp
               server origin nas.example.net:9000 resolvers docker resolve-prefer ipv4 init-addr none
 

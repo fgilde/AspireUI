@@ -176,8 +176,8 @@ public static class ExternalAppGateway
                 frontend plain{origin.Port}
                   mode tcp
                   bind :{origin.Port}
-                  default_backend plain{origin.Port}
-                backend plain{origin.Port}
+                  default_backend to_plain{origin.Port}
+                backend to_plain{origin.Port}
                   mode tcp
                   server origin {origin.Host}:{origin.Port}{(origin.HostNameType == UriHostNameType.Dns ? " resolvers docker resolve-prefer ipv4 init-addr none" : "")}
                 """);
@@ -200,8 +200,8 @@ public static class ExternalAppGateway
               tcp-request content reject unless { var(sess.address) -m found }
               tcp-request content reject if refused_address{{(ofOperator.Count > 0 ? " !of_operator" : "")}}
               tcp-request content set-dst var(sess.address)
-              default_backend tls{{port}}
-            backend tls{{port}}
+              default_backend to_tls{{port}}
+            backend to_tls{{port}}
               mode tcp
               server resolved 0.0.0.0:{{port}}
             """);
