@@ -90,6 +90,11 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
             return Wrong($"Docker Compose {found} is too old. Update the compose plugin to {OldestCompose} or newer.");
         if (!run(["buildx", "version"]).Ok)
             return No("Docker Buildx is missing. Install the buildx plugin.");
+        // There the numbers the apps run as do not exist, and BuildKit cannot have users of its own.
+        var security = run(["info", "--format", "{{json .SecurityOptions}}"]);
+        if (!security.Ok) return No("Docker did not say how it is set up.", Line(security.Log));
+        if (Regex.IsMatch(security.Log, @"name=(rootless|userns)\b"))
+            return Wrong("Docker runs rootless or with userns-remap on this host, and external apps need users Docker does not have then. Use a Docker Engine that runs as root without that setting.", Line(security.Log));
         // The way out of the proxy of a build.
         var bridge = run(["network", "inspect", "--format", "{{.Name}}", "bridge"]);
         if (!bridge.Ok)

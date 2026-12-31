@@ -36,6 +36,7 @@ after you change something on the host, press **Check**. What it needs:
 | Docker Compose 2.23.1 or newer | The configuration of the gateway is written into the compose file. Older versions cannot do that |
 | Docker Buildx | Builds the images |
 | Docker's default network `bridge` | The way out for the proxy of a build. It is there unless the daemon was told `"bridge": "none"` |
+| Docker Engine as root, without `userns-remap` | Each app runs as a user with a very high number. A rootless Docker, and one with `userns-remap`, has only some 65,000 of them |
 | User namespaces for users without root rights | The builder runs without root rights. On Ubuntu 24.04 or newer: `sysctl kernel.apparmor_restrict_unprivileged_userns=0` |
 
 The host has to be this machine, one over SSH or one over TCP. Kubernetes and cloud targets cannot run external apps.
