@@ -166,7 +166,7 @@ Things to know about it:
 
 Each environment is a container made from one fixed template. An upload cannot change it; a compose file in it is ignored.
 
-- It runs as an ordinary user (10001), without any capability and without a way to gain one.
+- It runs as a user of its own without root rights, a number from 100001 up that no other app gets, without any capability and without a way to gain one.
 - Its file system is read-only. It can write to `/data` and to 64 MB of `/tmp` in memory.
 - It has the CPUs, memory and processes of its limits, and no swap.
 - It gets no Docker socket, no folder and no device of the host.

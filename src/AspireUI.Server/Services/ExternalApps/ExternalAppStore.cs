@@ -43,6 +43,7 @@ public class ExternalAppStore
                 wanted INTEGER NOT NULL, checked_at TEXT, good TEXT, over_mb INTEGER, note TEXT, PRIMARY KEY (app_id, name));
             CREATE TABLE IF NOT EXISTS external_removed (app_id TEXT NOT NULL, name TEXT NOT NULL, external_id TEXT NOT NULL,
                 removed_at TEXT NOT NULL, over_mb INTEGER, PRIMARY KEY (app_id, name));
+            CREATE TABLE IF NOT EXISTS external_uids (n INTEGER PRIMARY KEY AUTOINCREMENT, app_id TEXT NOT NULL UNIQUE);
             CREATE TABLE IF NOT EXISTS external_networks (slice INTEGER PRIMARY KEY, app_id TEXT NOT NULL, name TEXT NOT NULL, UNIQUE (app_id, name));
             CREATE INDEX IF NOT EXISTS external_builds_listed ON external_builds (app_id, created_at, revision, state, image, error, finished_at);
             """);   // the index has all of a list, which would read past every log without it
@@ -271,6 +272,7 @@ public class ExternalAppStore
                 DELETE FROM external_environments WHERE app_id=$i;
                 DELETE FROM external_builds WHERE app_id=$i;
                 DELETE FROM external_networks WHERE app_id=$i;
+                DELETE FROM external_uids WHERE app_id=$i;
                 DELETE FROM external_apps WHERE id=$i;
                 """, [("$i", id), ("$n", Now()), ("$r", ToJson(references))], cmd =>
             {
@@ -407,7 +409,21 @@ public class ExternalAppStore
 
     // ---- users and networks
 
-    public int Uid(string appId) => 10001;
+    /// <summary>
+    /// The number of the user and group an app runs as, live and preview. No other app ever gets it, also not when this one is
+    /// gone: AUTOINCREMENT sees to that.
+    /// </summary>
+    public int Uid(string appId)
+    {
+        lock (_writes)
+        {
+            int? There() => Query("SELECT n FROM external_uids WHERE app_id=$a", r => (int?)r.GetInt32(0), ("$a", appId)).FirstOrDefault();
+            if (There() is null) Execute("INSERT INTO external_uids (app_id) VALUES ($a)", ("$a", appId));
+            return FirstUid + There()!.Value;
+        }
+    }
+
+    private const int FirstUid = 100_000;   // above the users of a system and of the images
 
     /// <summary>
     /// The addresses of the networks of an app: those it has, and the lowest free ones for the others. Null, and nothing is

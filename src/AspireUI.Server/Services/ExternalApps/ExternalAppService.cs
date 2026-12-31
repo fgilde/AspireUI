@@ -34,7 +34,6 @@ public partial class ExternalAppService
     private const int MaxHosts = 50;
     private const int MostTries = 4;   // of a start that Docker refuses for something that can be changed
     private const int LogLength = 200 * 1024;
-    private const string User = "10001:10001";
     private static readonly TimeSpan UpTime = TimeSpan.FromMinutes(10);   // the first one pulls the gateway
 
     private sealed class Work(bool canBeEnded)
@@ -224,7 +223,7 @@ public partial class ExternalAppService
             {
                 WriteFile(app, row, new(_store.GetBuild(app.Id, row.Spec.Revision)?.Image ?? "none", row.Spec with { Env = values }, token.Limits, row.HostPort,
                     ExternalAppGateway.Config(row.Spec.Port, null, key, reach.Names, reach.Private), _runtime, token.PrivateOrigins, app.Id,
-                    Inner: subnets[0], Outer: subnets[1]));
+                    UserOf(app), subnets[0], subnets[1]));
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
             {
@@ -283,6 +282,12 @@ public partial class ExternalAppService
         lock (_ports) return _store.SaveEnvironment(row with { HostPort = FreePort(target, used) });
     }
 
+    private string UserOf(ExternalApp app)
+    {
+        var id = _store.Uid(app.Id);
+        return $"{id}:{id}";
+    }
+
     // Made here and not by compose, which would start the app before the folder is its own. With compose's labels,
     // so that it takes the volume for the one it looks for. Every time: it changes nothing the second time, and a
     // first deploy may have been cut off before it. One that was cut off can also have left its container, which
@@ -296,7 +301,7 @@ public partial class ExternalAppService
         if (made.Ok)
             made = Run(target, UpTime, stop, "run", "--rm", "--name", project + "-owner", "--label", label, "--network", "none", "--read-only",
                 "--cap-drop", "ALL", "--cap-add", "CHOWN", "--security-opt", "no-new-privileges", "--volume", project + "_data:/data",
-                HostCapabilities.ProbeImage, "chown", User, "/data");
+                HostCapabilities.ProbeImage, "chown", UserOf(app), "/data");
         return made;
     }
 

@@ -923,7 +923,7 @@ public class ExternalAppServiceTests
             ip route | grep -q ^default && echo "way out"
             echo "$PORT $DATA_DIR"
             """.ReplaceLineEndings("\n")).Split('\n').Select(l => l.TrimEnd('\r')).ToArray();
-        Assert.Equal(["Uid: 10001 10001 10001 10001", "CapInh: 0000000000000000", "CapPrm: 0000000000000000", "CapEff: 0000000000000000",
+        Assert.Equal(["Uid: 100001 100001 100001 100001", "CapInh: 0000000000000000", "CapPrm: 0000000000000000", "CapEff: 0000000000000000",
             "CapBnd: 0000000000000000", "CapAmb: 0000000000000000", "NoNewPrivs: 1", "data writable", "tmp writable", "x", "8080 /data"], seen);
         Assert.Equal("running", Docker("container", "inspect", "--format", "{{.State.Status}}", project + "-gateway-1"));   // it takes its configuration
         return Task.CompletedTask;
