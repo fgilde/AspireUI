@@ -989,6 +989,63 @@ public class ExternalAppBuildTests
         NothingLeft(app);
     }
 
+    // What a Dockerfile can ask for beyond its own container. Each has a harmless twin that builds.
+    [Fact, Trait("Category", "Docker")]
+    public async Task A_dockerfile_gets_no_more_than_a_container_of_its_own()
+    {
+        using var bench = WithDocker();
+        var app = bench.App();
+        var from = $"FROM {HostCapabilities.ProbeImage}\n";
+        try
+        {
+            await Built(bench, app, Revision('a'), from + "RUN --network=default true\nRUN --security=sandbox true\nADD http://example.com/ /page\n");
+            foreach (var (revision, dockerfile, why) in new[]
+            {
+                ('1', from + "RUN --network=host true\n", "network.host"),
+                ('2', from + "RUN --security=insecure true\n", "security.insecure"),
+                ('3', from + "ADD http://169.254.169.254/latest/ /x\n", "403"),
+                ('4', from + "ADD http://localhost/ /x\n", ""),
+                ('5', "# syntax=docker.io/library/alpine:3.20\n" + from, "not"),
+            })
+            {
+                bench.Enqueue(app, Revision(revision), dockerfile);
+                var build = await bench.Ended(app, Revision(revision), seconds: 600);
+                Assert.True(build.State == "failed" && build.Log.Contains(why), $"{revision}: {build.State} {build.Error}\n{build.Log}");
+            }
+        }
+        finally { await bench.Builder.Remove(app); }
+        NothingLeft(app);
+    }
+
+    // Only the answer about the disk is made up, nothing is filled.
+    [Fact, Trait("Category", "Docker")]
+    public async Task A_build_ended_for_space_leaves_nothing_and_can_be_made_again()
+    {
+        var (runner, building, low) = (new DeployService(), false, true);
+        using var bench = new Bench(docker: (_, env, line, stop, argv) =>
+        {
+            if (argv is ["buildx", "build", ..]) building = true;
+            return building && low && argv.Contains("df") ? new(true, FakeDocker.Disk(100_000, 4000)) : runner.WithEnvironment(env).RunArgv(line, stop, argv);
+        });
+        var app = bench.App();
+        var project = "axtest-" + app.Id[..12];
+        try
+        {
+            var began = DateTime.UtcNow;
+            bench.Enqueue(app, Revision('a'), $"FROM {HostCapabilities.ProbeImage}\nRUN echo begun; sleep 240\n");
+            var build = await bench.Ended(app, Revision('a'), seconds: 200);
+            Assert.Equal(("failed", "The Docker host ran out of space during the build."), (build.State, build.Error));
+            Assert.InRange((DateTime.UtcNow - began).TotalSeconds, 0, 200);
+            for (var i = 0; i < 300 && Docker("ps", "--all", "--quiet", "--filter", "name=" + project) != ""; i++) await Task.Delay(200);
+            NothingLeft(app);   // neither the builder with its steps nor the cache
+
+            low = false;
+            await Built(bench, app, Revision('a'), $"FROM {HostCapabilities.ProbeImage}\nRUN true\n");
+        }
+        finally { await bench.Builder.Remove(app); }
+        NothingLeft(app);
+    }
+
     [Fact, Trait("Category", "Docker")]
     public async Task Two_apps_share_no_build_cache()
     {

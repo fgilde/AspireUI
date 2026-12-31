@@ -94,6 +94,26 @@ public class ExternalAppNetworkTests
             return Docker("container", "inspect", "--format", $"{{{{(index .NetworkSettings.Networks \"{network}\").IPAddress}}}}", network + "-server");
         }
 
+        /// <summary>The app once more, or its other environment, with the real question for its health.</summary>
+        public async Task<string> Again(string id, string environment = "live", Dictionary<string, string>? env = null)
+        {
+            var app = _apps.Single(a => a.ExternalId == id);
+            for (var i = 0; ; i++, await Task.Delay(50))
+                try { await _service.DeployAsync(_token, app, environment, ExternalAppComposeTests.Deploy(env), default); break; }
+                catch (ExternalAppRefused e) when (e.Status == 409 && i < 200) { }
+            var row = _store.GetEnvironment(app.Id, environment)!;
+            for (var i = 0; i < 2400 && row.State == "deploying"; i++, await Task.Delay(50)) row = _store.GetEnvironment(app.Id, environment)!;
+            Assert.True(row.State == "running", row.Reason);
+            return $"axtest-{app.Id[..12]}-{environment}";
+        }
+
+        public async Task Do(string id, Action<ExternalAppService, ExternalApp> what)
+        {
+            for (var i = 0; ; i++, await Task.Delay(50))
+                try { what(_service, _apps.Single(a => a.ExternalId == id)); return; }
+                catch (ExternalAppRefused e) when (e.Status == 409 && i < 200) { }
+        }
+
         /// <summary>Runs an app and gives its project; its gateway can reach the servers that are there by then.</summary>
         public async Task<string> App(string id, params string[] hosts)
         {
@@ -367,6 +387,40 @@ public class ExternalAppNetworkTests
             Assert.Equal((HttpStatusCode.Forbidden, null), (status, by));
             Assert.DoesNotContain("hello", body);
         }
+    }
+
+    [Fact]
+    public async Task An_app_keeps_its_data_and_its_user_over_deploys()
+    {
+        using var stand = new Stand();
+        var app = await stand.App("one");
+        string User(string project) => Docker("exec", project + "-app-1", "id", "-u");
+        var user = User(app);
+        Docker("exec", app + "-app-1", "sh", "-c", "echo first > /data/mine; mkdir /data/deep; echo first > /data/deep/mine");
+        var env = new Dictionary<string, string> { ["ODD"] = "a $HOME ${X} $$ \"q\" 'q' \\ # : {{x}}\n\ttab ü \u0001 end", ["PLAIN"] = "yes" };
+
+        Assert.Equal(app, await stand.Again("one", env: env));   // it answers through its gateway, which had another app before
+
+        Assert.Equal(user, User(app));
+        Assert.Equal("first\nsecond", Docker("exec", app + "-app-1", "sh", "-c", "echo second >> /data/mine; echo second >> /data/deep/mine; cat /data/deep/mine").ReplaceLineEndings("\n"));
+        Assert.Equal(Convert.ToHexStringLower(Encoding.UTF8.GetBytes(env["ODD"])), Docker("exec", app + "-app-1", "sh", "-c", "printf %s \"$ODD\" | hexdump -v -e '1/1 \"%02x\"'"));
+
+        // Stopped, asked for its log and started again, all by the name of the project alone.
+        await stand.Do("one", (service, of) => service.Stop(of, "live"));
+        Assert.Equal("exited", Docker("container", "inspect", "--format", "{{.State.Status}}", app + "-app-1"));
+        await stand.Do("one", (service, of) => service.Logs(of, "live", 10));
+        await stand.Do("one", (service, of) => service.Start(of, "live"));
+        for (var i = 0; i < 1200 && stand.Row("one").State == "deploying"; i++) await Task.Delay(50);
+        Assert.Equal(("running", user), (stand.Row("one").State, User(app)));
+
+        Assert.Equal(user, User(await stand.Again("one", "preview")));
+        Assert.NotEqual(user, User(await stand.App("two")));
+
+        // Removed without its data and deployed anew.
+        await stand.Do("one", (service, of) => service.Remove(of, "live", data: false));
+        Assert.Equal("", Docker("ps", "--all", "--quiet", "--filter", "name=" + app));
+        await stand.Again("one");
+        Assert.Equal("first\nsecond", Docker("exec", app + "-app-1", "cat", "/data/mine").ReplaceLineEndings("\n"));
     }
 
     // Without a client for WebSockets: after the upgrade the bytes of both sides pass as they are.

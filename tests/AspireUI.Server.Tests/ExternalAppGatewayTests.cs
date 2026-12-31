@@ -68,6 +68,29 @@ public class ExternalAppGatewayTests
         Assert.Throws<ArgumentException>(() => ExternalAppGateway.Config(5000, null, Key, ["api.example.com"], [], ["203.0.112.0/22\n  default"]));
     }
 
+    [Theory, Trait("Category", "Docker")]
+    [InlineData("", "")]
+    [InlineData("api.example.com www.example.org", "")]
+    [InlineData("api.example.com", "https://nas.example.com")]   // both on 443
+    [InlineData("", "https://nas.example.com:8443")]
+    [InlineData("api.example.com", "http://nas.example.com:9000")]
+    [InlineData("api.example.com", "http://10.1.2.3:9000")]
+    [InlineData("api.example.com", "https://10.1.2.3:9443")]
+    [InlineData("api.example.com", "https://nas.example.com https://nas.example.com:8443 http://nas.example.com:9000 http://10.1.2.3:9001")]
+    public void HAProxy_takes_every_configuration_without_a_warning(string hosts, string origins)
+    {
+        static string[] Words(string text) => text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        foreach (var (path, refused) in new (string?, string[])[] { (null, []), ("/apps/one", ["203.0.112.0/22", "2001:db8:1::/48"]) })
+        {
+            var config = ExternalAppGateway.Config(5000, path, Key, Words(hosts), [.. Words(origins).Select(o => ExternalAppGateway.PrivateOrigin(o)!)], refused);
+            DeployResult Check(string text) => new DeployService().RunArgv(120_000, "run", "--rm", "--name", "axtest-config-" + Guid.NewGuid().ToString("n")[..12],
+                "--network", "none", "--env", "CONFIG=" + text, "--entrypoint", "sh", ExternalAppCompose.GatewayImage, "-c", "printf '%s\\n' \"$CONFIG\" > /tmp/h.cfg; haproxy -c -V -f /tmp/h.cfg");
+            var said = Check(config);
+            Assert.True(said.Ok && said.Log.Contains("Configuration file is valid") && !said.Log.Contains("WARNING") && !said.Log.Contains("ALERT"), said.Log + "\n" + config);
+            Assert.False(Check(config.Replace("default_backend app", "default_backend nothing")).Ok);   // it does look
+        }
+    }
+
     [Fact]
     public void The_config_names_exactly_the_declared_hosts()
     {

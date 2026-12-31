@@ -971,6 +971,74 @@ public class ExternalAppServiceTests
         finally { Docker("network", "rm", foreign); }
     });
 
+    // Docker has some thirty networks to give away by itself, and other projects need theirs.
+    [Fact, Trait("Category", "Docker")]
+    public Task Forty_environments_leave_dockers_own_addresses_to_others() => WithDocker("sleep 600", async (bench, app, project) =>
+    {
+        var image = bench.Store.GetBuild(app.Id, Revision('a'))!.Image!;
+        var apps = Enumerable.Range(0, 19).Select(i => bench.App("many-" + i, "a")).ToList();
+        var ordinary = new[] { "one", "two" }.Select(n => $"axtest-{app.Id[..12]}-ordinary-{n}").ToList();
+        var file = Path.Combine(bench.Root, "ordinary.yml");
+        File.WriteAllText(file, $"services:\n  web:\n    image: {HostCapabilities.ProbeImage}\n    command: [\"sleep\", \"600\"]\n    init: true\n");
+        Task Each(IEnumerable<ExternalApp> of, Func<ExternalApp, CancellationToken, ValueTask> what) => Parallel.ForEachAsync(of, new ParallelOptions { MaxDegreeOfParallelism = 4 }, what);
+        try
+        {
+            foreach (var other in apps) Docker("tag", image, bench.Store.GetBuild(other.Id, Revision('a'))!.Image!);
+            await Each([app, .. apps], async (one, _) =>
+            {
+                foreach (var environment in one == app ? new[] { "preview" } : ["live", "preview"])
+                {
+                    var row = await bench.Service.DeployAsync(bench.Token, one, environment, ExternalAppComposeTests.Deploy(memoryMb: 64), default);
+                    for (var i = 0; i < 2400 && row.State == "deploying"; i++, await Task.Delay(50)) row = bench.Store.GetEnvironment(one.Id, environment)!;
+                    Assert.True(row.State == "running", $"{one.ExternalId} {environment}: {row.Reason}\n{string.Join('\n', bench.Log)}");
+                }
+            });
+            foreach (var other in ordinary) Docker("compose", "--project-name", other, "--file", file, "up", "--detach");
+
+            var ours = Docker("network", "ls", "--quiet", "--filter", "label=aspireui.external").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var subnets = Docker(["network", "inspect", "--format", "{{.Name}} {{(index .IPAM.Config 0).Subnet}}", .. ours]).Split('\n').Select(l => l.Trim().Split(' '))
+                .Where(l => l[0].StartsWith("axtest-") && l[0].EndsWith("er")).Select(l => l[1]).ToList();   // inner and outer
+            Assert.Equal((80, 80), (subnets.Count, subnets.Distinct().Count()));
+            Assert.All(subnets, s => Assert.True(ExternalAppNetworks.Default.Contains(System.Net.IPNetwork.Parse(s).BaseAddress), s));
+        }
+        finally
+        {
+            foreach (var other in ordinary) Docker("compose", "--project-name", other, "--file", file, "down", "--timeout", "1");
+            await Each(apps, async (one, _) => await Bench.Once(() => { bench.Service.Remove(one, null, data: true); return Task.FromResult(0); }));
+        }
+        Assert.Equal("", Docker("ps", "--all", "--quiet", "--filter", "name=axtest-" + apps[0].Id[..12]));
+    });
+
+    // The kernel counts some things for each user, whatever the container: here the inotify instances.
+    [Fact, Trait("Category", "Docker")]
+    public Task What_one_app_uses_up_is_there_for_another_one() => WithDocker("sleep 600", async (bench, app, project) =>
+    {
+        // As many as there may be, each held by a process of its own, and how many there were in the end.
+        const string all = """
+            most=$(cat /proc/sys/fs/inotify/max_user_instances); mkdir -p /tmp/w
+            for i in $(seq $((most + 5))); do inotifyd - /tmp/w >/dev/null 2>&1 & done
+            sleep 3; echo "$most $(ls -l /proc/[0-9]*/fd 2>/dev/null | grep -c inotify)"
+            """;
+        const string one = "mkdir -p /tmp/w; inotifyd - /tmp/w >/dev/null 2>/tmp/said & sleep 1; ls -l /proc/$!/fd 2>/dev/null | grep -q inotify && echo there || cat /tmp/said";
+        string In(string container, string command) => Docker("exec", container, "sh", "-c", command.ReplaceLineEndings("\n"));
+        var image = bench.Store.GetBuild(app.Id, Revision('a'))!.Image!;
+        var other = bench.App("other", "a");
+        try
+        {
+            Docker("tag", image, bench.Store.GetBuild(other.Id, Revision('a'))!.Image!);
+            Assert.Equal("running", (await bench.Deployed(app, 'a', "preview")).State);
+            Assert.Equal("running", (await bench.Deployed(other, 'a')).State);
+            // More processes than a token gives, or the limit of the container would come first.
+            Docker("update", "--pids-limit", "4096", "--memory", "512m", "--memory-swap", "512m", project + "-app-1");
+
+            var counts = In(project + "-app-1", all).Split(' ').Select(int.Parse).ToArray();
+            Assert.Equal(counts[0], counts[1]);
+            Assert.NotEqual("there", In(project.Replace("-live", "-preview") + "-app-1", one));   // the same user: so it was used up
+            Assert.Equal("there", In($"axtest-{other.Id[..12]}-live-app-1", one));
+        }
+        finally { await Bench.Once(() => { bench.Service.Remove(other, null, data: true); return Task.FromResult(0); }); }
+    });
+
     [Fact, Trait("Category", "Docker")]
     public Task A_port_another_container_has_taken_is_replaced() => WithDocker("sleep 600", async (bench, app, project) =>
     {
