@@ -88,9 +88,13 @@ public static class ExternalAppAdminEndpoints
 
         // ---- apps
 
+        // Its entry was removed. One that only does not answer is not gone.
+        bool HostGone(ExternalToken token) => targets.Find(token.TargetId) is null;
+
         object AppView(ExternalApp a, ExternalToken token) => new
         {
-            a.Id, a.ExternalId, a.Name, a.Owner, a.TokenId, token = token.Name, tokenRevoked = token.RevokedAt is not null,
+            a.Id, a.ExternalId, a.Name, a.Owner, a.TokenId, token = token.Name, tokenRevoked = token.RevokedAt is not null, hostGone = HostGone(token),
+            projects = new[] { "live", "preview" }.Select(e => service.ProjectOf(a.Id, e)),
             volumes = new[] { "live", "preview" }.Select(e => ExternalAppStore.DockerName(a.Id, e) + "_data"),
             environments = store.ListEnvironments(a.Id).Select(e => new
             {
@@ -141,7 +145,11 @@ public static class ExternalAppAdminEndpoints
             // Whoever wants the data gone has to have written it right.
             if (data is not (null or "true" or "false")) return Invalid("data has to be true or false.");
             var found = AppOf(appId, null, ctx);
-            await Task.Run(() => service.Remove(found, environment: null, data == "true"));
+            if (data == "true" && HostGone(store.FindToken(found.TokenId)!))
+                throw Refused(StatusCodes.Status503ServiceUnavailable, "external.not_ready",
+                    "AspireUI does not know the Docker host of this app any more, so it cannot delete its data there. Remove the app without its data.");
+            if (await Task.Run(() => service.DropRecords(found))) AuditMiddleware.Names(ctx, found.Id, $"{found.Name} ({found.Owner}), records only");
+            else await Task.Run(() => service.Remove(found, environment: null, data == "true"));
             return Results.NoContent();
         });
 

@@ -436,7 +436,7 @@ public class ExternalAppEndpointTests(ExternalAppFactory f) : IClassFixture<Exte
         store.SaveApp(new(ExternalAppStore.NewAppId(), token.Id, "app-1", "Orders", "kim", new Dictionary<string, string>(), []));
 
         var reason = await Expect(HttpStatusCode.ServiceUnavailable, "external.not_ready", await client.DeleteAsync("/api/external/apps/app-1"));
-        Assert.Contains("until an operator gives the token a Docker host", reason);
+        Assert.Contains("An administrator of AspireUI can remove its records.", reason);
         Assert.DoesNotContain("later", reason);
         Assert.Single(store.ListApps(token.Id));
 

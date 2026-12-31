@@ -23,8 +23,8 @@ public enum ExternalStart { None, Missing, Anew }
 public partial class ExternalAppService
 {
     public const string Restarted = "AspireUI was restarted during the deployment. Deploy again.";
-    public const string NoTarget = "This token has no Docker host any more, so nothing of the app can be removed. "
-        + "The app is kept until an operator gives the token a Docker host.";
+    public const string NoTarget = "AspireUI does not know the Docker host of this app any more, so nothing can be removed there. "
+        + "An administrator of AspireUI can remove its records.";
     public const int MostLogLines = 2000;
 
     private const int MaxVariables = 100;
@@ -298,16 +298,42 @@ public partial class ExternalAppService
             finally { End(app, environment, work); }
             return;
         }
+        RemoveWhole(app, name => RemoveOne(app, name, data), () => { if (!_builder.Remove(app).GetAwaiter().GetResult()) throw Kept(); });
+    }
+
+    /// <summary>
+    /// Forgets an app whose Docker host is not in AspireUI any more. Nothing is removed on that host. False, and nothing is
+    /// done, when the host is there, whether it answers or not.
+    /// </summary>
+    public bool DropRecords(ExternalApp app)
+    {
+        if (TargetOf(app) is not null) return false;
+        RemoveWhole(app, _ => { }, () =>
+        {
+            _builder.Remove(app).GetAwaiter().GetResult();   // ends its builds; it cannot reach the host either, and says so in the log
+            // It holds secrets.
+            try { if (Directory.Exists(Path.Combine(_root, app.Id))) Directory.Delete(Path.Combine(_root, app.Id), recursive: true); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                _log($"external apps: the files of {app.Id} were not removed: {e.Message}");
+                throw NotReady("The files of the app could not be removed on this server. Try again later.");
+            }
+        });
+        return true;
+    }
+
+    private void RemoveWhole(ExternalApp app, Action<string> each, Action rest)
+    {
         lock (_gate) if (!_removing.Add(app.Id)) throw Busy();
         try
         {
             foreach (var name in new[] { "preview", "live" })
             {
                 var work = Begin(app, name, canBeEnded: false, endOther: true, removesApp: true);
-                try { RemoveOne(app, name, data); }
+                try { each(name); }
                 finally { End(app, name, work); }
             }
-            if (!_builder.Remove(app).GetAwaiter().GetResult()) throw Kept();
+            rest();
             _store.DeleteApp(app.Id);
         }
         finally { lock (_gate) _removing.Remove(app.Id); }

@@ -1,5 +1,6 @@
 using AspireUI.Server.Models;
 using AspireUI.Server.Services;
+using AspireUI.Server.Services.ExternalApps;
 
 namespace AspireUI.Server.Endpoints;
 
@@ -87,13 +88,19 @@ public static class TargetEndpoints
             return Results.Ok(Dto(saved));
         });
 
-        admin.MapDelete("/{id}", (string id) =>
+        admin.MapDelete("/{id}", (string id, ExternalAppStore external) =>
         {
             if (id == DeployTarget.LocalId) return Results.BadRequest(new { message = "the local target cannot be removed" });
             if (store.Get(id) is null) return Results.NotFound();
             var inUse = deployments.List().Count(d => d.Target == id);
             if (inUse > 0)
                 return Results.Conflict(new { message = $"{inUse} app(s) still run on this target — move or remove them first" });
+            // Without their host nobody could stop or remove them any more. A token that chose none has its apps on the default one.
+            var apps = external.ListTokens(revoked: true).Where(t => svc.Find(t.TargetId)?.Id == id)
+                .Select(t => (t.Name, Count: external.ListApps(t.Id).Count)).Where(t => t.Count > 0).OrderBy(t => t.Name, StringComparer.Ordinal).ToList();
+            if (apps.Count > 0)
+                return Results.Conflict(new { message = $"{apps.Sum(t => t.Count)} external app(s) are on this target: "
+                    + string.Join(", ", apps.Select(t => $"{t.Count} of the token \"{t.Name}\"")) + " — remove them first on the page External apps" });
             svc.Invalidate(id);
             secrets.Delete(store.Get(id)?.Ssh?.KeyRef);
             secrets.Delete(store.Get(id)?.Cloud?.CredRef);

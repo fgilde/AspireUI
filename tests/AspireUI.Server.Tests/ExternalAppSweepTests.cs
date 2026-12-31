@@ -194,7 +194,7 @@ public class ExternalAppSweepTests
 
         Assert.Empty(bench.Runs);
         Assert.Equal(("running", "then"), Row(bench, app) is var row ? (row.State, row.CheckedAt) : default);
-        Assert.StartsWith("Not asked since", Row(bench, app).Reason);
+        Assert.Matches(@"\ANot asked since .* UTC: AspireUI does not know its Docker host any more\.\z", Row(bench, app).Reason);
     }
 
     // A deploy says itself what becomes of it, and the reason of a failure is what its author needs, also when the version

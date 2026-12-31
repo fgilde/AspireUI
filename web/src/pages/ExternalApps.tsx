@@ -205,7 +205,9 @@ export function ExternalApps() {
                           <Text size="xs" c="dimmed" ff="monospace" truncate title={a.externalId}>{a.externalId}</Text>
                         </Table.Td>
                         <Table.Td>{e?.name ?? <Text size="sm" c="dimmed">none</Text>}</Table.Td>
-                        <Table.Td miw={230} maw={340}>{e ? <State e={e} /> : <Text size="sm" c="dimmed">not deployed</Text>}</Table.Td>
+                        <Table.Td miw={230} maw={340}>{e ? <State e={e} /> : <Text size="sm" c="dimmed">not deployed</Text>}
+                          {a.hostGone && <Text size="xs" mt={4}>Its Docker host was removed from AspireUI, so it cannot be stopped or started here. What runs there goes on.</Text>}
+                        </Table.Td>
                         <Table.Td maw={170}><Text size="sm" truncate title={a.owner}>{a.owner}</Text></Table.Td>
                         <Table.Td maw={150}>
                           <Text size="sm" truncate title={a.token}>{a.token}</Text>
@@ -225,7 +227,7 @@ export function ExternalApps() {
                               <ActionIcon variant="subtle" color="gray" aria-label={`Actions for ${a.name}${e ? ` (${e.name})` : ""}`}><IconDots size={16} /></ActionIcon>
                             </Menu.Target>
                             <Menu.Dropdown>
-                              {e && <>
+                              {e && !a.hostGone && <>
                                 <Menu.Item leftSection={<IconFileText size={14} />} onClick={() => setLogsOf({ app: a, environment: e.name })}>Logs</Menu.Item>
                                 {(e.state === "stopped" || e.state === "failed") && (
                                   <Menu.Item leftSection={<IconPlayerPlay size={14} />} disabled={a.tokenRevoked}
@@ -363,12 +365,21 @@ function RemoveApp({ app, onClose, onRemoved }: { app: ExternalAppInfo; onClose:
   const [busy, setBusy] = useState(false);
   const remove = async () => {
     setBusy(true);
-    try { await api.removeExternalApp(app.id, data); toastOk(`${app.name} is removed`); onRemoved(); }
+    try { await api.removeExternalApp(app.id, data); toastOk(app.hostGone ? `The records of ${app.name} are removed` : `${app.name} is removed`); onRemoved(); }
     catch (e) { toastErr(e, "The app was not removed"); setBusy(false); }
   };
   return (
     <Modal opened onClose={onClose} title={`Remove "${app.name}"?`} centered size="lg">
       <MStack gap="md">
+        {app.hostGone ? <>
+          <Text size="sm">
+            Its Docker host was removed from AspireUI, which cannot reach it any more. So only the records here go: the app, its environments and its builds.
+          </Text>
+          <Alert color="yellow" variant="light" icon={<IconAlertTriangle size={16} />}>
+            Its containers, networks, images and data stay on that host, and what runs there goes on. Remove them there with Docker. They belong
+            to the Compose projects {app.projects.map((p, i) => <span key={p}>{i > 0 && " and "}<Code>{p}</Code></span>)}, as far as they exist.
+          </Alert>
+        </> : <>
         <Text size="sm">
           Its containers, networks, images and builds go, live and preview, and what AspireUI knows about it.{" "}
           {app.tokenRevoked ? "Its token is revoked, so it does not come back." : "The application that owns it may deploy it again, as a new app."}
@@ -383,9 +394,10 @@ function RemoveApp({ app, onClose, onRemoved }: { app: ExternalAppInfo; onClose:
             No app gets it back by itself, also not the same one deployed again; you remove it with Docker.
           </Text>
         )}
+        </>}
         <Group justify="flex-end">
           <Button variant="default" onClick={onClose}>Cancel</Button>
-          <Button color="red" loading={busy} leftSection={<IconTrash size={16} />} onClick={remove}>{data ? "Remove with its data" : "Remove"}</Button>
+          <Button color="red" loading={busy} leftSection={<IconTrash size={16} />} onClick={remove}>{app.hostGone ? "Remove the records" : data ? "Remove with its data" : "Remove"}</Button>
         </Group>
       </MStack>
     </Modal>

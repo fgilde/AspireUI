@@ -614,7 +614,8 @@ export interface ExternalEnvironmentInfo {
 }
 export interface ExternalAppInfo {
   id: string; externalId: string; name: string; owner: string; tokenId: string; token: string; tokenRevoked: boolean;
-  volumes: string[]; environments: ExternalEnvironmentInfo[];
+  volumes: string[]; projects: string[]; environments: ExternalEnvironmentInfo[];
+  hostGone: boolean;   // its Docker host was removed from AspireUI, not: it does not answer
 }
 // "unknown": the host did not answer, or something it needs is missing, and it may answer otherwise later.
 export interface ExternalProbeInfo { target: string; result: "ok" | "no" | "unknown"; reason?: string | null }

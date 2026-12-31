@@ -8,7 +8,7 @@ Who decides what:
 
 - **The application** decides what runs. It uploads, builds, deploys, starts and stops its own apps, and nobody else's.
 - **AspireUI** holds the limits: what an app may use, whom it may talk to, and what happens when it takes too much.
-- **You**, as an administrator, hand out the tokens, see every app, and can stop or remove any of them.
+- **You**, as an administrator, hand out the tokens, see every app, and can stop or remove any of them, as long as its Docker host is [in AspireUI](#when-the-docker-host-is-gone).
 
 External apps are not stacks. They do not show up on the overview or under **Hosting**, and there is no editor, terminal or
 file browser for them. The page for them is **External apps** in the account menu. It needs the role admin; no
@@ -88,6 +88,16 @@ Revoking cannot be undone on the page. So if you only want an app to stop, stop 
   when the application deploys the same app once more. The dialog names the volumes, so you can fetch something out of them with Docker.
 
 The owner in the table is a text the application sent. AspireUI does not check it.
+
+### When the Docker host is gone
+
+AspireUI does not let you remove a Docker host while external apps are on it. If the entry of a host is missing all the same, for
+example because an older database was restored, its apps can be neither stopped nor started here. **Remove** then drops the records only and
+frees the place of the app under its token. The containers, networks, images and data stay on that host and have to be removed there; the
+dialog shows the names of their Compose projects.
+
+A token without apps does not keep its host. Once the host is removed, the token shows it as **gone** and can do nothing: revoke it
+and make a new one.
 
 ## What a state means
 

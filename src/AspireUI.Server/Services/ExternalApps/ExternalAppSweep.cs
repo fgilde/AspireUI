@@ -162,7 +162,7 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
             var since = Stamp(last);
             // The last state stays. A reason that says more than this one does too.
             foreach (var row in rows.Where(r => r.State is not ("deploying" or "failed") && (r.State == "unhealthy" && r.OverMb is null || r.Reason is null or NotRunning || IsNotAsked(r))))
-                service.Saw(row, row.State, $"{NotAsked}{since} UTC: the Docker host does not answer.", row.CheckedAt);
+                service.Saw(row, row.State, $"{NotAsked}{since} UTC: {(place.Target is null ? "AspireUI does not know its Docker host any more" : "the Docker host does not answer")}.", row.CheckedAt);
             return;
         }
         _told.TryRemove("look " + place.Id, out _);

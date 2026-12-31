@@ -33,9 +33,9 @@ public class ExternalAppAdminTests(ExternalAppFactory f) : IClassFixture<Externa
     }
 
     /// <summary>A token with an app that runs, deployed by the application itself.</summary>
-    private async Task<(ExternalToken Token, ExternalApp App, HttpClient Caller, string Secret)> Running(ExternalAppLimits? limits = null, string owner = "kim")
+    private async Task<(ExternalToken Token, ExternalApp App, HttpClient Caller, string Secret)> Running(ExternalAppLimits? limits = null, string owner = "kim", string? target = null)
     {
-        var (token, secret) = Store.CreateToken("orders", limits ?? new(), [], null);
+        var (token, secret) = Store.CreateToken("orders", limits ?? new(), [], target);
         var caller = f.CreateClient();
         caller.DefaultRequestHeaders.Add(Header, secret);
         (await caller.PutAsJsonAsync("/api/external/apps/app-1", new { name = "Orders", owner })).EnsureSuccessStatusCode();
@@ -377,6 +377,108 @@ public class ExternalAppAdminTests(ExternalAppFactory f) : IClassFixture<Externa
                 await Expect(HttpStatusCode.UnprocessableEntity, "external.invalid", await admin.GetAsync($"{Admin}apps/{app.Id}/live/logs?tail={tail}"));
         }
         finally { f.Builds.Compose = (_, _) => new(true, ""); }
+    }
+
+    // ---- a Docker host that goes
+
+    /// <summary>A Docker host of its own; nothing asks it, docker is a fake here.</summary>
+    private string Box()
+    {
+        var id = "box-" + Guid.NewGuid().ToString("n")[..8];
+        Hosts.Upsert(new(id, "Box", TargetKind.DockerTcp, DockerHost: "tcp://127.0.0.1:9"));
+        return id;
+    }
+    private TargetStore Hosts => new(f.DbPath);
+
+    [Fact]
+    public async Task A_docker_host_with_external_apps_on_it_is_not_removed()
+    {
+        var (admin, _) = await SignedIn(true);
+        var box = Box();
+        var (token, app, _, _) = await Running(target: box);
+        var other = Store.CreateToken("billing", new(), [], box).Token;
+        foreach (var i in new[] { 1, 2 }) Store.SaveApp(new(ExternalAppStore.NewAppId(), other.Id, $"app-{i}", "Bills", "kim", new Dictionary<string, string>(), []));   // never deployed
+        Store.CreateToken("idle", new(), [], box);
+        Store.DeleteToken(token.Id);   // its app runs on
+        var before = Store.GetEnvironment(app.Id, "live");
+
+        async Task<string> Refused()
+        {
+            var answer = await admin.DeleteAsync("/api/targets/" + box);
+            Assert.Equal(HttpStatusCode.Conflict, answer.StatusCode);
+            return (await answer.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("message").GetString()!;
+        }
+        Assert.Equal("3 external app(s) are on this target: 2 of the token \"billing\", 1 of the token \"orders\" — remove them first on the page External apps", await Refused());
+        Assert.NotNull(Hosts.Get(box));
+        Assert.Equal(before!.State, Store.GetEnvironment(app.Id, "live")!.State);
+
+        // A token that chose no host has its apps on the default one.
+        var (_, onDefault, _, _) = await Running();
+        Hosts.SetDefault(box);
+        try { Assert.Matches(@"\A\d+ external app\(s\)", await Refused()); }
+        finally { Hosts.SetDefault(DeployTarget.LocalId); }
+        Assert.NotNull(Store.FindApp(onDefault.Id));
+
+        // Tokens without an app keep no host.
+        foreach (var one in Store.ListApps(token.Id).Concat(Store.ListApps(other.Id)).ToList()) Store.DeleteApp(one.Id);
+        Assert.Equal(HttpStatusCode.NoContent, (await admin.DeleteAsync("/api/targets/" + box)).StatusCode);
+        Assert.Null(Hosts.Get(box));
+        Assert.Equal(JsonValueKind.Null, (await admin.GetFromJsonAsync<JsonElement>(Admin + "tokens")).EnumerateArray()
+            .Single(t => t.GetProperty("name").GetString() == "idle").GetProperty("target").ValueKind);
+    }
+
+    [Fact]
+    public async Task Of_an_app_whose_docker_host_is_gone_only_the_records_can_be_removed()
+    {
+        var (admin, _) = await SignedIn(true);
+        var box = Box();
+        var (token, app, caller, _) = await Running(target: box);
+        Assert.False((await AppOf(admin, app)).GetProperty("hostGone").GetBoolean());
+        var (folder, key) = (Path.Combine(f.WorkspaceDir, "_external-run", app.Id), Store.GetEnvironment(app.Id, "live")!.GatewayKeyRef);
+        Assert.True(Directory.Exists(folder));   // its compose file holds the values of the app
+        Hosts.Delete(box);   // as before AspireUI refused that
+        var runs = f.Builds.Runs.Count;
+
+        var seen = await AppOf(admin, app);
+        Assert.True(seen.GetProperty("hostGone").GetBoolean());
+        Assert.Equal([$"axtest-{app.Id[..12]}-live", $"axtest-{app.Id[..12]}-preview"], seen.GetProperty("projects").EnumerateArray().Select(p => p.GetString()));
+        foreach (var what in new[] { "stop", "start" })
+            Assert.Equal("The Docker host of this token does not exist.",
+                await Expect(HttpStatusCode.ServiceUnavailable, "external.not_ready", await admin.PostAsync($"{Admin}apps/{app.Id}/live/{what}", null)));
+        // The application is told who can do something, and nothing is forgotten on its word.
+        Assert.Contains("An administrator of AspireUI can remove its records.",
+            await Expect(HttpStatusCode.ServiceUnavailable, "external.not_ready", await caller.DeleteAsync("/api/external/apps/app-1")));
+        // Nobody is told that data is gone which is still there.
+        Assert.Contains("data", await Expect(HttpStatusCode.ServiceUnavailable, "external.not_ready", await admin.DeleteAsync($"{Admin}apps/{app.Id}?data=true")));
+        Assert.Equal("running", Store.GetEnvironment(app.Id, "live")!.State);
+        Assert.Single(Store.ListApps(token.Id));
+
+        Assert.Equal(HttpStatusCode.NoContent, (await admin.DeleteAsync($"{Admin}apps/{app.Id}")).StatusCode);
+
+        Assert.Equal((null, null, null), (Store.FindApp(app.Id), Store.GetEnvironment(app.Id, "live"), Store.Reveal(key)));
+        Assert.Empty(Store.ListApps(token.Id));
+        Assert.False(Directory.Exists(folder));
+        Assert.Equal(runs, f.Builds.Runs.Count);   // no other host is asked in its place
+        Assert.Contains(Get<AuditStore>().List(limit: 1000), a => a.Route == Admin + "apps/{appId}" && a.Status == 204 && a.TargetId == app.Id && a.Target == "Orders (kim), records only");
+    }
+
+    // A fault of the network never makes AspireUI forget what it runs.
+    [Fact]
+    public async Task An_app_whose_docker_host_does_not_answer_keeps_its_records()
+    {
+        var (admin, _) = await SignedIn(true);
+        var (token, app, _, _) = await Running(target: Box());
+        await Again(() => admin.PostAsync($"{Admin}apps/{app.Id}/live/stop", null));
+        f.Builds.Unreachable = true;
+        try
+        {
+            Assert.False((await AppOf(admin, app)).GetProperty("hostGone").GetBoolean());
+            await Expect(HttpStatusCode.ServiceUnavailable, "external.not_ready", await admin.DeleteAsync($"{Admin}apps/{app.Id}"));
+        }
+        finally { f.Builds.Unreachable = false; }
+        Assert.NotNull(Store.GetEnvironment(app.Id, "live"));
+        Assert.Single(Store.ListApps(token.Id));
+        Assert.DoesNotContain(Get<AuditStore>().List(limit: 1000), a => a.TargetId == app.Id && a.Target!.Contains("records only"));
     }
 
     // ---- the probe
