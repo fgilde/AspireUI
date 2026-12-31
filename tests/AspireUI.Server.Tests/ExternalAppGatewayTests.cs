@@ -361,7 +361,7 @@ public class ExternalAppGatewayTests
         var config = ExternalAppGateway.Config(deploy.Port, null, Key, reach.Names, reach.Private);
 
         var file = new DeserializerBuilder().Build().Deserialize<Dictionary<string, dynamic>>(
-            ExternalAppCompose.Write(new("i:1", deploy, new(), 20001, config, PrivateOrigins: ofToken, User: "100007:100007", Inner: "198.18.0.8/29", Outer: "198.18.0.16/29")));
+            ExternalAppCompose.Write(new("i:1", deploy, new(), 20001, config, PrivateOrigins: ofToken, User: "2000000007:2000000007", Inner: "198.18.0.8/29", Outer: "198.18.0.16/29")));
 
         Assert.DoesNotContain("$", config);
         Assert.Equal(config, (string)file["configs"]["gateway"]["content"]);
@@ -371,7 +371,7 @@ public class ExternalAppGatewayTests
         Assert.Equal("20001:8081", (string)file["services"]["gateway"]["ports"][0]);
         Assert.Contains("  bind :8081\n  http-request deny", config);
 
-        Assert.Throws<ArgumentException>(() => ExternalAppCompose.Write(new("i:1", deploy, new(), 20001, config, User: "100007:100007", Inner: "198.18.0.8/29", Outer: "198.18.0.16/29")));   // not of this token
+        Assert.Throws<ArgumentException>(() => ExternalAppCompose.Write(new("i:1", deploy, new(), 20001, config, User: "2000000007:2000000007", Inner: "198.18.0.8/29", Outer: "198.18.0.16/29")));   // not of this token
     }
 }
 

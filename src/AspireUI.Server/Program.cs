@@ -28,7 +28,7 @@ builder.Services.AddSingleton(_ => new TargetService(new TargetStore(dbPath), ne
 var externalAppRuntime = Environment.GetEnvironmentVariable("ASPIREUI_EXTERNAL_APPS_RUNTIME")?.Trim() is { Length: > 0 } named ? named : null;
 builder.Services.AddHttpForwarder();
 builder.Logging.QuietAddresses();
-builder.Services.AddSingleton(sp => new ExternalAppProbe(sp.GetRequiredService<TargetService>(), runtime: externalAppRuntime,
+builder.Services.AddSingleton(sp => new ExternalAppProbe(sp.GetRequiredService<TargetService>(), sp.GetRequiredService<ExternalAppStore>(), runtime: externalAppRuntime,
     misconfigured: externalAppNetworks is null ? ExternalAppNetworks.Misconfigured
         : externalAppRefused is null ? ExternalAppNetworks.RefusedMisconfigured : null));
 builder.Services.AddSingleton(sp => new ExternalAppBuilder(sp.GetRequiredService<ExternalAppStore>(), sp.GetRequiredService<TargetService>(),

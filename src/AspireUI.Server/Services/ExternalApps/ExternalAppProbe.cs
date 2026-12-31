@@ -16,10 +16,13 @@ public record ExternalProbeResult(bool Ok, string? Reason, string? Detail = null
 /// the host. Whatever cannot be shown to work is a no.
 /// </summary>
 /// <param name="misconfigured">What is wrong with the settings of this server. Then no host can.</param>
-public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> docker, string namePrefix = ExternalAppProbe.NamePrefix,
+public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> docker, ExternalAppStore store, string namePrefix = ExternalAppProbe.NamePrefix,
     TimeProvider? time = null, Action<string>? log = null, string? runtime = null, string? misconfigured = null)
 {
     public const string NamePrefix = "aspireui-probe-";
+
+    /// <summary>In the place of an app in the records of the networks.</summary>
+    public const string Holder = "probe";
 
     /// <summary>On everything the probe creates, so that a sweep finds what a killed server left behind.</summary>
     public const string Label = "aspireui.external.probe=1";
@@ -35,8 +38,8 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
     private readonly Action<string> _log = log ?? Console.Error.WriteLine;
     private readonly Dictionary<string, (string? Changed, DateTimeOffset Asked, Task<ExternalProbeResult> Result)> _results = new();
 
-    public ExternalAppProbe(TargetService targets, string namePrefix = NamePrefix, string? runtime = null, string? misconfigured = null)
-        : this((target, timeoutMs, argv) => targets.Runner(target).RunArgv(timeoutMs, argv), namePrefix, runtime: runtime, misconfigured: misconfigured) { }
+    public ExternalAppProbe(TargetService targets, ExternalAppStore store, string namePrefix = NamePrefix, string? runtime = null, string? misconfigured = null)
+        : this((target, timeoutMs, argv) => targets.Runner(target).RunArgv(timeoutMs, argv), store, namePrefix, runtime: runtime, misconfigured: misconfigured) { }
 
     /// <summary>
     /// What a target answers. It is asked in the background, once however many wait for it, and the answer

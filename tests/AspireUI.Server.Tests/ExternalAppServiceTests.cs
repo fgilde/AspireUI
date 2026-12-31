@@ -149,7 +149,7 @@ public class ExternalAppServiceTests
             $"volume create --label aspireui.external={app.Id} --label com.docker.compose.project={p} --label com.docker.compose.volume=data {p}_data",
             $"rm --force {p}-owner",
             $"run --rm --name {p}-owner --label aspireui.external={app.Id} --network none --read-only --cap-drop ALL --cap-add CHOWN --security-opt no-new-privileges "
-                + $"--volume {p}_data:/data {HostCapabilities.ProbeImage} chown 100001:100001 /data",
+                + $"--volume {p}_data:/data {HostCapabilities.ProbeImage} chown 2000000001:2000000001 /data",
             // Networks of before could have other addresses.
             $"compose {p} down --timeout 5 --remove-orphans", $"network rm --force {p}_inner {p}_outer",
             $"compose {p} up --detach --force-recreate --no-build --quiet-pull",
@@ -867,6 +867,15 @@ public class ExternalAppServiceTests
     }
 
     [Fact]
+    public void Addresses_a_check_had_when_the_server_was_killed_are_free_after_the_restart()
+    {
+        using var bench = new Bench();
+        Assert.Equal(["198.18.0.0/29"], bench.Store.Subnets(ExternalAppProbe.Holder, ["cut-off"], [], out _)!);
+        bench.New().Recover();
+        Assert.Equal(["198.18.0.0/29"], bench.Store.Subnets("app", ["live-inner"], [], out _)!);
+    }
+
+    [Fact]
     public void A_remote_host_is_asked_at_its_own_address()
     {
         Assert.Equal(["nas.local"], ExternalAppService.Addresses(new("a", "a", TargetKind.Ssh, PublicHost: "apps.example.com", Ssh: new("nas.local", 22, "root"))));
@@ -923,7 +932,7 @@ public class ExternalAppServiceTests
             ip route | grep -q ^default && echo "way out"
             echo "$PORT $DATA_DIR"
             """.ReplaceLineEndings("\n")).Split('\n').Select(l => l.TrimEnd('\r')).ToArray();
-        Assert.Equal(["Uid: 100001 100001 100001 100001", "CapInh: 0000000000000000", "CapPrm: 0000000000000000", "CapEff: 0000000000000000",
+        Assert.Equal(["Uid: 2000000001 2000000001 2000000001 2000000001", "CapInh: 0000000000000000", "CapPrm: 0000000000000000", "CapEff: 0000000000000000",
             "CapBnd: 0000000000000000", "CapAmb: 0000000000000000", "NoNewPrivs: 1", "data writable", "tmp writable", "x", "8080 /data"], seen);
         Assert.Equal("running", Docker("container", "inspect", "--format", "{{.State.Status}}", project + "-gateway-1"));   // it takes its configuration
         return Task.CompletedTask;

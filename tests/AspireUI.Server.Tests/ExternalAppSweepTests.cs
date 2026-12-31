@@ -690,6 +690,24 @@ public class ExternalAppSweepTests
     }
 
     [Fact]
+    public async Task A_deploy_in_between_does_not_begin_the_count_anew()
+    {
+        using var bench = new Bench(new(DataMb: 10));
+        var app = bench.App();
+        Saved(bench, app);
+        Size(bench, app, new(true, "unfinished"));
+        var sweep = Sweep(bench);
+        for (var round = 1; round <= 3; round++)
+        {
+            Assert.Equal("running", Row(bench, app).State);
+            Ps(bench, Both(app, created: $"2026-01-0{round} 10:00:00 +0100 CET"));   // a container of its own each time
+            await sweep.Look();
+            await sweep.Measure();
+        }
+        Assert.Equal(("stopped", "Its /data holds too many files to be measured."), Row(bench, app) is var row ? (row.State, row.Reason) : default);
+    }
+
+    [Fact]
     public async Task What_was_counted_in_an_unfinished_measurement_counts_when_it_is_over_the_limit()
     {
         using var bench = new Bench(new(DataMb: 1));

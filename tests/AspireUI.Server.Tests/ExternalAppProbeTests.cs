@@ -27,7 +27,10 @@ public class ExternalAppProbeTests
             ["other"] = new(true, "asked-name\ndone"),
             ["builder"] = new(true, "done"),
             ["bridge"] = new(true, "bridge"),
+            ["info"] = new(true, """["name=seccomp,profile=unconfined","name=cgroupns"]"""),
         };
+
+        public ExternalAppStore Store { get; } = NewStore();
 
         public List<string> Log { get; } = [];
         public Clock Clock { get; } = new();
@@ -46,7 +49,13 @@ public class ExternalAppProbeTests
                 _ => argv[0],
             };
             return Answers.GetValueOrDefault(key) ?? new(true, "");
-        }, Prefix, Clock, Log.Add, Runtime);
+        }, Store, Prefix, Clock, Log.Add, Runtime);
+    }
+
+    private static ExternalAppStore NewStore()
+    {
+        var db = Path.Combine(Directory.CreateTempSubdirectory("aspireui-ext-").FullName, "t.db");
+        return new(db, new SecretStore(db));
     }
 
     internal sealed class Clock : TimeProvider
@@ -160,7 +169,7 @@ public class ExternalAppProbeTests
 
         Assert.False(result.Ok);
         Assert.Contains(reason, result.Reason);
-        Assert.DoesNotContain(host.Runs, r => r.StartsWith("network") || r.StartsWith("run"));
+        Assert.DoesNotContain(host.Runs, r => r.StartsWith("network") || r.StartsWith("run "));
     }
 
     [Theory]
@@ -258,13 +267,49 @@ public class ExternalAppProbeTests
         Assert.False(result.Ok);
         Assert.Contains("default network \"bridge\"", result.Reason);
         Assert.DoesNotContain(host.Runs, r => r.StartsWith("run "));
+
+        // Whoever does not answer has not said that it is gone.
+        var outage = With("bridge", false, "Cannot connect to the Docker daemon at tcp://10.1.2.3:2376", out _);
+        Assert.Equal((false, false, "Docker did not say whether its default network \"bridge\" is there."), (outage.Ok, outage.Verdict, outage.Reason));
+    }
+
+    // Such a host does not have the users the apps run as.
+    [Theory]
+    [InlineData("name=rootless")]
+    [InlineData("name=userns")]
+    public void A_docker_with_other_users_is_a_no_that_says_so(string option)
+    {
+        var result = With("info", true, $"""["name=seccomp,profile=builtin","{option}","name=cgroupns"]""", out var host);
+
+        Assert.Equal((false, true), (result.Ok, result.Verdict));
+        Assert.Contains("rootless", result.Reason);
+        Assert.Contains("userns-remap", result.Reason);
+        Assert.DoesNotContain("apparmor", result.Reason);
+        Assert.DoesNotContain(host.Runs, r => r.StartsWith("network create"));
+    }
+
+    // Docker's own addresses may be used up by others, which says nothing about external apps.
+    [Fact]
+    public void Its_network_has_addresses_of_the_range_and_gives_them_back()
+    {
+        var host = new FakeHost();
+        Assert.True(host.Probe.Ask(Local).Ok);
+        Assert.Contains(host.Runs, r => r.StartsWith("network create") && r.Contains(" --subnet 198.18.0.0/29 "));
+        Assert.Equal(["198.18.0.0/29"], host.Store.Subnets("app", ["live-inner"], [], out _)!);
+
+        host.Answers["network create"] = new(false, "Error response from daemon: invalid pool request: Pool overlaps with other one on this address space");
+        host.Runs.Clear();
+        var result = host.Probe.Ask(Local);
+        Assert.Equal((false, ExternalAppNetworks.NoAddresses), (result.Ok, result.Reason));
+        Assert.Equal(4, host.Runs.Where(r => r.StartsWith("network create")).Distinct().Count());
+        Assert.Equal(["198.18.0.8/29"], host.Store.Subnets("app", ["live-outer"], [], out _)!);
     }
 
     [Fact]
     public void With_a_setting_that_cannot_be_read_no_host_qualifies()
     {
         var host = new FakeHost();
-        var probe = new ExternalAppProbe((_, _, argv) => { host.Runs.Add(argv[0]); return new(true, ""); }, misconfigured: "The setting is wrong.");
+        var probe = new ExternalAppProbe((_, _, argv) => { host.Runs.Add(argv[0]); return new(true, ""); }, host.Store, misconfigured: "The setting is wrong.");
 
         Assert.Equal((false, "The setting is wrong."), probe.Ask(Local) is var no ? (no.Ok, no.Reason) : default);
         Assert.Empty(host.Runs);
@@ -332,7 +377,7 @@ public class ExternalAppProbeTests
     [Fact]
     public void A_runner_that_throws_is_a_no()
     {
-        var result = new ExternalAppProbe((_, _, _) => throw new InvalidOperationException("no key")).Ask(Local);
+        var result = new ExternalAppProbe((_, _, _) => throw new InvalidOperationException("no key"), NewStore()).Ask(Local);
 
         Assert.False(result.Ok);
         Assert.Contains("could not be checked", result.Reason);
@@ -347,6 +392,6 @@ public class ExternalAppProbeTests
         var db = Path.Combine(root, "t.db");
         var targets = new TargetService(new TargetStore(db), new SecretStore(db), root);
 
-        Assert.Equal(new ExternalProbeResult(true, null), new ExternalAppProbe(targets, "axtest-probe-").Ask(targets.Resolve(null)));
+        Assert.Equal(new ExternalProbeResult(true, null), new ExternalAppProbe(targets, new(db, new SecretStore(db)), "axtest-probe-").Ask(targets.Resolve(null)));
     }
 }

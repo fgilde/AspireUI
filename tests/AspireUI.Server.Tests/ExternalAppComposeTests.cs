@@ -13,7 +13,7 @@ public class ExternalAppComposeTests
 
     // With what the records give each app and environment.
     private static string Write(ExternalComposeInput input) =>
-        ExternalAppCompose.Write(input with { User = "100007:100007", Inner = "198.18.0.8/29", Outer = "198.18.0.16/29" });
+        ExternalAppCompose.Write(input with { User = "2000000007:2000000007", Inner = "198.18.0.8/29", Outer = "198.18.0.16/29" });
 
     private static Dictionary<object, object> Parse(string yaml) => new DeserializerBuilder().Build().Deserialize<Dictionary<object, object>>(yaml);
     private static Dictionary<object, object> Map(object node, params string[] path) =>
@@ -46,7 +46,7 @@ public class ExternalAppComposeTests
             "pull_policy", "read_only", "restart", "security_opt", "tmpfs", "user", "volumes"];
         Assert.Equal(runtime is null ? keys : [.. keys.Append("runtime").Order(StringComparer.Ordinal)], Keys(app));
         if (runtime is not null) Assert.Equal("runsc", app["runtime"]);
-        Assert.Equal(("ax1:" + Revision, "100007:100007", "true", "unless-stopped"), (app["image"], app["user"], app["read_only"], app["restart"]));
+        Assert.Equal(("ax1:" + Revision, "2000000007:2000000007", "true", "unless-stopped"), (app["image"], app["user"], app["read_only"], app["restart"]));
         Assert.Equal("never", app["pull_policy"]);
         Assert.Equal(["ALL"], Texts(app["cap_drop"]));
         Assert.Equal(["no-new-privileges:true"], Texts(app["security_opt"]));
@@ -205,12 +205,14 @@ public class ExternalAppComposeTests
     [InlineData("", "198.18.0.8/29", "198.18.0.16/29")]
     [InlineData("0:0", "198.18.0.8/29", "198.18.0.16/29")]
     [InlineData("10001", "198.18.0.8/29", "198.18.0.16/29")]
-    [InlineData("100007:100007\n    privileged: true", "198.18.0.8/29", "198.18.0.16/29")]
-    [InlineData("100007:100007", "", "198.18.0.16/29")]
-    [InlineData("100007:100007", "198.18.0.8/29", "")]
-    [InlineData("100007:100007", "198.18.0.8/29", "198.18.0.8/29")]
-    [InlineData("100007:100007", "198.18.0.8/29", "0.0.0.0/0")]
-    [InlineData("100007:100007", "198.18.0.8/29", "fd00::/64")]
+    [InlineData("2000000007:2000000007\n    privileged: true", "198.18.0.8/29", "198.18.0.16/29")]
+    [InlineData("100007:100007", "198.18.0.8/29", "198.18.0.16/29")]
+    [InlineData("2000000007:0", "198.18.0.8/29", "198.18.0.16/29")]
+    [InlineData("2000000007:2000000007", "", "198.18.0.16/29")]
+    [InlineData("2000000007:2000000007", "198.18.0.8/29", "")]
+    [InlineData("2000000007:2000000007", "198.18.0.8/29", "198.18.0.8/29")]
+    [InlineData("2000000007:2000000007", "198.18.0.8/29", "0.0.0.0/0")]
+    [InlineData("2000000007:2000000007", "198.18.0.8/29", "fd00::/64")]
     public void Without_a_user_and_networks_of_its_own_nothing_is_written(string user, string inner, string outer) =>
         Assert.Throws<ArgumentException>(() => ExternalAppCompose.Write(new("i:1", Deploy(), new(), 20001, User: user, Inner: inner, Outer: outer)));
 

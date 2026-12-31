@@ -175,7 +175,7 @@ public class ExternalAppStoreTests
             Assert.Equal(numbers[^1], new ExternalAppStore(db, new SecretStore(db)).Uid(app.Id));
             store.DeleteApp(app.Id);   // its data may still be there
         }
-        Assert.Equal([100001, 100002, 100003], numbers);
+        Assert.Equal([2_000_000_001, 2_000_000_002, 2_000_000_003], numbers);   // where neither users nor user namespaces have theirs
     }
 
     // Everything in the range has to be refused as a destination, or a declared host could hide behind an app.
