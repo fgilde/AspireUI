@@ -49,11 +49,12 @@ gets eight addresses out of `198.18.0.0/15`: two networks for each environment, 
 
 The range is meant for tests of network devices, so hardly any network uses it. Give external apps another one when
 
-- something in your network has addresses in it, which some VPN and proxy tools hand out on the Docker host, or
-- the reason of a failed deploy or build says `The Docker host has no free network addresses for this app.`
+- something in your network has addresses in it, which some VPN and proxy tools hand out on the Docker host,
+- the reason of a failed deploy or build says `The Docker host has no free network addresses for this app.`, or
+- **Check** says `No network addresses are free to check the Docker host with.`
 
 Set `ASPIREUI_EXTERNAL_APPS_NETWORKS=10.200.0.0/16` for AspireUI, for example, and restart it. The range has to be inside `10.0.0.0/8`,
-`100.64.0.0/10` or `198.18.0.0/15`, and at least a `/27`, which is enough for one environment only. AspireUI takes one inside `172.16.0.0/12` or `192.168.0.0/16`
+`100.64.0.0/10` or `198.18.0.0/15`, and at least a `/27`, which is enough for one environment only. With `preview` beside `live` take a `/26` or a larger one: the check of the Docker host and each build need free addresses too. AspireUI takes one inside `172.16.0.0/12` or `192.168.0.0/16`
 too, but stay out of these two: Docker's own networks get their addresses there, and external apps would take them away from everything else on the host. Choose one that
 nothing on the Docker hosts talks to: an address in it that a private origin or the Docker host itself needs would not be reached any more. With a range
 that cannot be used no Docker host qualifies, and **Check** says why. An app that runs keeps its addresses until its next deploy or start, which takes it

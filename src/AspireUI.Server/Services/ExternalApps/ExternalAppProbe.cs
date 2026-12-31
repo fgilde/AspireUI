@@ -94,7 +94,7 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
         var security = run(["info", "--format", "{{json .SecurityOptions}}"]);
         if (!security.Ok) return No("Docker did not say how it is set up.", Line(security.Log));
         if (Regex.IsMatch(security.Log, @"name=(rootless|userns)\b"))
-            return Wrong("Docker runs rootless or with userns-remap on this host, and external apps need users Docker does not have then. Use a Docker Engine that runs as root without that setting.", Line(security.Log));
+            return Wrong(NoUsers, Line(security.Log));
         // The way out of the proxy of a build.
         var bridge = run(["network", "inspect", "--format", "{{.Name}}", "bridge"]);
         if (!bridge.Ok)
@@ -109,7 +109,7 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
         {
             // With addresses of our range: those Docker gives away by itself may be used up, which says nothing about external apps.
             var network = ExternalAppNetworks.Create(store, Holder, name, name, Label, run);
-            if (network is null) return No(ExternalAppNetworks.NoAddresses);
+            if (network is null) return No("No network addresses are free to check the Docker host with. An administrator of AspireUI can give external apps a larger range or another one.");
             created = network.Ok;
             return created ? Sandbox(run, name, update, runtime) : No($"This Docker host cannot create isolated networks. {update}", Line(network.Log));
         }
@@ -122,6 +122,8 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
             if (created && !removed.Ok) _log($"external apps: the network {name} of the probe is left behind: {Line(removed.Log)}");
         }
     }
+
+    private const string NoUsers = "Docker runs rootless or with userns-remap on this host, and external apps need users Docker does not have then. Use a Docker Engine that runs as root without that setting.";
 
     private static ExternalProbeResult Sandbox(Func<string[], DeployResult> run, string network, string update, string? runtime)
     {
@@ -175,11 +177,13 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
         if (!seen.Contains("arping")) return NotAsked(ReachesHost, "arping");
         if (!seen.Contains("tcp")) return NotAsked(HasWayOut, "nc");
 
-        var other = Run("other", HostCapabilities.ProbeImage, "sh", "-c", $"""
+        // As the first app would run, whatever Docker said about its users.
+        var other = Run("other", "--user", $"{ExternalAppStore.FirstUid + 1}:{ExternalAppStore.FirstUid + 1}", HostCapabilities.ProbeImage, "sh", "-c", $"""
             getent hosts {Alias} >/dev/null 2>&1 && echo alias
             getent hosts {network}-target >/dev/null 2>&1 && echo asked-name
             echo done
             """.ReplaceLineEndings("\n"));
+        if (!other.Ok && Regex.IsMatch(other.Log, @"OCI runtime.*(\buser\b|[ug]id\b)", RegexOptions.Singleline)) return Wrong(NoUsers, Line(other.Log));
         seen = Words(other);
         if (!other.Ok || !seen.Contains("done")) return No("A container without a link did not run in an isolated network.", Line(other.Log));
         if (seen.Contains("alias")) return Wrong($"The name of a link is known to other containers of the network too. {update}");
