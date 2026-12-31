@@ -52,6 +52,23 @@ public static class ExternalAppNetworks
     public static bool IsRefusal(string log) =>
         log.Contains("overlap", StringComparison.OrdinalIgnoreCase) || log.Contains("needs to be recreated", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// Makes an isolated network with addresses from the records. Null when there are none left; otherwise what docker said.
+    /// </summary>
+    public static DeployResult? Create(ExternalAppStore store, string holder, string name, string network, string label, Func<string[], DeployResult> run)
+    {
+        var others = new List<IPNetwork>();
+        for (var tries = 1; ; tries++)
+        {
+            if (store.Subnets(holder, [name], others, out _) is not [var subnet]) return null;
+            var made = run(["network", "create", "--internal", "--ipv6=false", "--opt", ExternalAppProbe.IsolatedNetwork, "--subnet", subnet, "--label", label, network]);
+            if (made.Ok || !IsRefusal(made.Log)) return made;
+            if (tries == 4) return null;
+            others = [.. InUse(run), .. others, IPNetwork.Parse(subnet)];
+            store.FreeSubnets(holder, name);
+        }
+    }
+
     /// <summary>The ranges Docker has given away already. Those it does not tell are found one refusal later.</summary>
     public static List<IPNetwork> InUse(Func<string[], DeployResult> run)
     {

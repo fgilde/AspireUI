@@ -93,7 +93,8 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
         // The way out of the proxy of a build.
         var bridge = run(["network", "inspect", "--format", "{{.Name}}", "bridge"]);
         if (!bridge.Ok)
-            return No("Docker's default network \"bridge\" is missing, and no build could fetch anything without it. Take \"bridge\": \"none\" out of the settings of the Docker daemon.", Line(bridge.Log));
+            return !bridge.Log.Contains("not found", StringComparison.OrdinalIgnoreCase) ? No("Docker did not say whether its default network \"bridge\" is there.", Line(bridge.Log))
+                : No("Docker's default network \"bridge\" is missing, and no build could fetch anything without it. Take \"bridge\": \"none\" out of the settings of the Docker daemon.", Line(bridge.Log));
 
         var name = namePrefix + Guid.NewGuid().ToString("n")[..12];
         var runs = Regex.IsMatch(engine.Log.Trim(), @"\A[0-9][0-9A-Za-z.+~-]{0,40}\z") ? engine.Log.Trim() : "an unknown version";
@@ -101,7 +102,9 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
         var created = false;
         try
         {
-            var network = run(["network", "create", "--internal", "--ipv6=false", "--opt", IsolatedNetwork, "--label", Label, name]);
+            // With addresses of our range: those Docker gives away by itself may be used up, which says nothing about external apps.
+            var network = ExternalAppNetworks.Create(store, Holder, name, name, Label, run);
+            if (network is null) return No(ExternalAppNetworks.NoAddresses);
             created = network.Ok;
             return created ? Sandbox(run, name, update, runtime) : No($"This Docker host cannot create isolated networks. {update}", Line(network.Log));
         }
@@ -110,6 +113,7 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
             run(["rm", "--force", name + "-alone", name + "-target", name + "-app", name + "-other", name + "-runtime", name + "-builder"]);
             // Also after a create that failed: one that timed out may have made it.
             var removed = run(["network", "rm", name]);
+            if (removed.Ok || !created) store.FreeSubnets(Holder, name);
             if (created && !removed.Ok) _log($"external apps: the network {name} of the probe is left behind: {Line(removed.Log)}");
         }
     }

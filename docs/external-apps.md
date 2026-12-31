@@ -43,7 +43,7 @@ The host has to be this machine, one over SSH or one over TCP. Kubernetes and cl
 ## The addresses of the networks
 
 Docker gives away only about thirty networks by itself, and everything on the host shares them. So external apps take none of those. Each of their networks
-gets eight addresses out of `198.18.0.0/15`: two networks for each environment, and one for a build while it runs. That is enough for more than
+gets eight addresses out of `198.18.0.0/15`: two networks for each environment, and one for a build or a check while it runs. That is enough for more than
 8,000 environments. AspireUI keeps count over all Docker hosts, and what a removed environment had is free again.
 
 The range is meant for tests of network devices, so hardly any network uses it. Give external apps another one when

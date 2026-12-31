@@ -325,6 +325,7 @@ public partial class ExternalAppService
     /// </summary>
     public void Recover()
     {
+        _store.FreeSubnets(ExternalAppProbe.Holder, "");   // of a check that was cut off
         foreach (var app in _store.ListAllApps())
             foreach (var row in _store.ListEnvironments(app.Id).Where(e => e.State == "deploying"))
                 _store.SetState(app.Id, row.Name, "failed", Restarted, row.CheckedAt);

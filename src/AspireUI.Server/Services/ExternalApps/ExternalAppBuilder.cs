@@ -478,17 +478,9 @@ public class ExternalAppBuilder
     {
         proxy = "";
         var label = $"{Label}={appId}";
-        var others = new List<IPNetwork>();
-        for (var tries = 1; ; tries++)
-        {
-            if (_store.Subnets(appId, [BuildNetwork], others, out _) is not [var subnet]) return (ExternalAppNetworks.NoAddresses, new(false, "the range is used up"));
-            var network = Run(target, stop, "network", "create", "--internal", "--ipv6=false", "--opt", ExternalAppProbe.IsolatedNetwork, "--subnet", subnet, "--label", label, names.Network);
-            if (network.Ok) break;
-            if (!ExternalAppNetworks.IsRefusal(network.Log)) return ("network", network);
-            if (tries == 4) return (ExternalAppNetworks.NoAddresses, network);
-            others = [.. ExternalAppNetworks.InUse(argv => Run(target, CleanTime, stop, argv)), .. others, IPNetwork.Parse(subnet)];
-            _store.FreeSubnets(appId, BuildNetwork);
-        }
+        var network = ExternalAppNetworks.Create(_store, appId, BuildNetwork, names.Network, label, argv => Run(target, stop, argv));
+        if (network is null) return (ExternalAppNetworks.NoAddresses, new(false, "no addresses are left"));
+        if (!network.Ok) return ("network", network);
 
         // In three steps: docker takes no network of our own together with "bridge" in one command.
         var squid = Run(target, stop, "create", "--name", names.Proxy, "--label", label, "--network", names.Network,
