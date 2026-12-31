@@ -1643,6 +1643,21 @@ public class ExternalAppSweepTests
             Assert.Equal("running", ExternalAppServiceTests.Docker("container", "inspect", "--format", "{{.State.Status}}", project + "-app-1"));
         });
 
+    // Paths longer than the kernel takes, with a file du never gets to.
+    [Fact, Trait("Category", "Docker")]
+    public Task An_app_whose_folders_are_too_deep_to_be_counted_is_stopped() =>
+        ExternalAppServiceTests.WithDocker("cd /data; n=0; while [ $n -lt 1500 ] && mkdir deep && cd -P deep; do n=$((n+1)); done; head -c 3000000 /dev/zero > file; echo made $n; sleep 600", async (bench, app, project) =>
+        {
+            for (var i = 0; i < 240 && !bench.Service.Logs(app, "live", 5).Contains("made"); i++) await Task.Delay(500);
+            Assert.Contains("made 1500", bench.Service.Logs(app, "live", 5));
+            var sizes = new List<string>();
+            var sweep = WithRealDocker(bench, sizes);
+            await sweep.Look();
+            for (var i = 0; i < 3; i++) await sweep.Measure();
+            Assert.True(Row(bench, app).State == "stopped", string.Join('\n', sizes));
+            Assert.Equal("Its /data holds too many files to be measured.", Row(bench, app).Reason);
+        });
+
     [Fact, Trait("Category", "Docker")]
     public Task Compose_starts_the_gateway_and_leaves_the_app_as_it_is() =>
         ExternalAppServiceTests.WithDocker("sleep 600", async (bench, app, project) =>

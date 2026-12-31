@@ -942,6 +942,54 @@ public class ExternalAppServiceTests
             Assert.Equal("67108864 67108864 500000000 128", Of("app", "{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.NanoCpus}} {{.HostConfig.PidsLimit}}"));
             Assert.Equal("running 0", Of("gateway", "{{.State.Status}} {{.RestartCount}}"));
         });
+
+    [Fact, Trait("Category", "Docker")]
+    public Task Networks_have_the_addresses_of_the_records_and_go_around_those_that_are_taken() => WithDocker("sleep 600", async (bench, app, project) =>
+    {
+        string Of(string network) => Docker("network", "inspect", "--format", "{{(index .IPAM.Config 0).Subnet}}", network);
+        IReadOnlyList<string> Recorded(string environment) => bench.Store.Subnets(app.Id, [environment + "-inner", environment + "-outer"], [], out _)!;
+        Assert.Equal(["198.18.0.0/29", "198.18.0.8/29"], Recorded("live"));
+        Assert.Equal(Recorded("live"), [Of(project + "_inner"), Of(project + "_outer")]);
+
+        var foreign = $"axtest-{app.Id[..12]}-foreign";
+        Docker("network", "create", "--label", "aspireui.external.test=1", "--subnet", "198.18.0.16/28", foreign);
+        try
+        {
+            var preview = project.Replace("-live", "-preview");
+            Assert.True((await bench.Deployed(app, 'a', "preview")).State == "running", string.Join('\n', bench.Log));
+            Assert.Equal(["198.18.0.32/29", "198.18.0.40/29"], [Of(preview + "_inner"), Of(preview + "_outer")]);
+        }
+        finally { Docker("network", "rm", foreign); }
+    });
+
+    [Fact, Trait("Category", "Docker")]
+    public Task A_port_another_container_has_taken_is_replaced() => WithDocker("sleep 600", async (bench, app, project) =>
+    {
+        await Bench.Once(() => { bench.Service.Stop(app, "live"); return Task.FromResult(0); });
+        var port = bench.Store.GetEnvironment(app.Id, "live")!.HostPort;
+        var other = $"axtest-{app.Id[..12]}-other";
+        Docker("run", "--detach", "--name", other, "--label", "aspireui.external.test=1", "--publish", $"{port}:80", HostCapabilities.ProbeImage, "sleep", "600");
+        try
+        {
+            await Bench.Once(() => { bench.Service.Start(app, "live"); return Task.FromResult(0); });
+            var row = await bench.Settled(app);
+            Assert.True(row.State == "running", $"{row.Reason}\n{string.Join('\n', bench.Log)}");
+            Assert.NotEqual(port, row.HostPort);
+            Assert.Contains($":{row.HostPort}", Docker("port", project + "-gateway-1"));
+        }
+        finally { Docker("rm", "--force", other); }
+    });
+
+    [Fact, Trait("Category", "Docker")]
+    public Task An_image_somebody_removed_is_named_as_the_reason() => WithDocker("sleep 600", async (bench, app, project) =>
+    {
+        await Bench.Once(() => { bench.Service.Stop(app, "live"); return Task.FromResult(0); });
+        Docker("rm", "--force", project + "-app-1");
+        Docker("image", "rm", "--force", bench.Store.GetBuild(app.Id, Revision('a'))!.Image!);
+        await Bench.Once(() => { bench.Service.Start(app, "live"); return Task.FromResult(0); });
+        Assert.Equal(("failed", "The image is gone from the Docker host. Build it again."), await bench.Settled(app) is var row ? (row.State, row.Reason) : default);
+        Assert.Equal("failed", bench.Store.GetBuild(app.Id, Revision('a'))!.State);
+    });
 }
 
 [Collection("ServerIntegration")]
