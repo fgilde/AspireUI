@@ -52,8 +52,9 @@ The range is meant for tests of network devices, so hardly any network uses it. 
 - something in your network has addresses in it, which some VPN and proxy tools hand out on the Docker host, or
 - the reason of a failed deploy or build says `The Docker host has no free network addresses for this app.`
 
-Set `ASPIREUI_EXTERNAL_APPS_NETWORKS=10.200.0.0/16` for AspireUI, for example, and restart it. The range has to be private: inside `10.0.0.0/8`,
-`100.64.0.0/10`, `172.16.0.0/12`, `192.168.0.0/16` or `198.18.0.0/15`, and at least a `/27`, which is enough for one environment only. Choose one that
+Set `ASPIREUI_EXTERNAL_APPS_NETWORKS=10.200.0.0/16` for AspireUI, for example, and restart it. The range has to be inside `10.0.0.0/8`,
+`100.64.0.0/10` or `198.18.0.0/15`, and at least a `/27`, which is enough for one environment only. AspireUI takes one inside `172.16.0.0/12` or `192.168.0.0/16`
+too, but stay out of these two: Docker's own networks get their addresses there, and external apps would take them away from everything else on the host. Choose one that
 nothing on the Docker hosts talks to: an address in it that a private origin or the Docker host itself needs would not be reached any more. With a range
 that cannot be used no Docker host qualifies, and **Check** says why. An app that runs keeps its addresses until its next deploy or start, which takes it
 down for a moment longer than usual. When a range in use on the host overlaps, AspireUI leaves that part out by itself.
@@ -163,10 +164,12 @@ Things to know about it:
   app that rewrites large files near its limit can be stopped slightly early.
 - An app can keep so many files, or folders so deep, that nobody can count them within two minutes and 64 MB of memory. After the third time in
   a row it is stopped too, and the page says `Its /data holds too many files to be measured.` It comes back the same way as one that is over its limit.
+  A deploy in between does not begin the count anew. On a host whose disk is busy the two minutes pass sooner: something else that keeps the disk
+  busy for long can get an app with many files stopped, although its files alone would have been counted in time.
   Its measurement does not hold up those of the other apps by more than ten seconds.
 - After three measurements in a row that failed for another reason, the note **Its data could not be measured since …** appears, and the app goes on.
   Mostly this is harmless: an app below its limit that creates and deletes files all the time gets the note, and so does every app on a
-  Docker host that is too busy to answer. To be sure, ask Docker yourself: `docker system df --verbose` lists the size of each volume.
+  Docker host that does not answer. To be sure, ask Docker yourself: `docker system df --verbose` lists the size of each volume.
 
 ## How well an app is locked in
 

@@ -261,6 +261,8 @@ can be counted twice, so an app that rewrites large files near its limit can be 
 
 `/data` also has to be small enough to be counted: when it holds so many files, or folders so deep, that counting does not come to an
 end within two minutes and 64 MB of memory, three times in a row, the app is stopped with the `reason` `Its /data holds too many files to be measured.`
+A deploy in between does not begin the count anew. On a Docker host whose disk is busy counting takes longer, so an app with many
+files can be stopped there although it would be counted in time elsewhere.
 Everything above about an app over its limit holds for it as well, the code `external.data_limit` included.
 
 When a size cannot be measured for another reason, such as a Docker host that does not answer or files that vanish all the time, the app goes on. After
