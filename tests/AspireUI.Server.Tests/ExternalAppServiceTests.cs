@@ -212,7 +212,7 @@ public class ExternalAppServiceTests
         bench.Before = (argv, _) =>
         {
             if (!argv.Contains("up")) return;
-            if (++ups == 1) bench.Answers["compose up"] = new(false, said); else bench.Answers.TryRemove("compose up", out _);
+            if (++ups == 1) bench.Answers["compose up"] = new(false, said); else bench.Answers.TryRemove("compose up", out DeployResult? _);
         };
 
         Assert.Equal("running", (await bench.Deployed(app, 'a')).State);
@@ -575,7 +575,7 @@ public class ExternalAppServiceTests
         bench.Before = (argv, _) =>
         {
             if (!argv.Contains("up")) return;
-            if (++ups <= 2) bench.Answers["compose up"] = new(false, said); else bench.Answers.TryRemove("compose up", out _);
+            if (++ups <= 2) bench.Answers["compose up"] = new(false, said); else bench.Answers.TryRemove("compose up", out DeployResult? _);
         };
 
         await Bench.Once(() => { bench.Service.Start(app, "live"); return Task.FromResult(0); });

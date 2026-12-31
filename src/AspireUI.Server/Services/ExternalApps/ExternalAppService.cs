@@ -562,7 +562,7 @@ public partial class ExternalAppService
     /// <summary>Where the ports are that docker publishes on this machine.</summary>
     public static IReadOnlyList<string> OwnAddresses() => OwnAddresses(File.Exists("/.dockerenv"), [], []);
 
-    internal static IReadOnlyList<string> OwnAddresses(bool inContainer, IReadOnlyList<string> interfaces, IReadOnlyList<string> gateways)
+    public static IReadOnlyList<string> OwnAddresses(bool inContainer, IReadOnlyList<string> interfaces, IReadOnlyList<string> gateways)
     {
         if (!inContainer) return ["localhost"];
         // In a container this machine is the gateway of its network. One that shares the network of the host sees

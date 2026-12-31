@@ -1156,7 +1156,7 @@ public class ExternalAppBuildEndpointTests(ExternalAppFactory f) : IClassFixture
         var (token, secret) = f.Services.GetRequiredService<ExternalAppStore>().CreateToken("slow", new(), [], null);
         f.Services.GetRequiredService<ExternalAppStore>().SaveApp(new(ExternalAppStore.NewAppId(), token.Id, "app-1", "Orders", "kim", new Dictionary<string, string>(), []));
         using var body = new Slow();
-        Task<HttpContext> Send(char revision) => f.Server.SendAsync(ctx =>
+        Task<Microsoft.AspNetCore.Http.HttpContext> Send(char revision) => f.Server.SendAsync(ctx =>
         {
             ctx.Request.Method = "POST";
             ctx.Request.Path = "/api/external/apps/app-1/builds/" + new string(revision, 64);
