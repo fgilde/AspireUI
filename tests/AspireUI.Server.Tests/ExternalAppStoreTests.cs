@@ -204,7 +204,7 @@ public class ExternalAppStoreTests
     {
         Assert.Empty(ExternalAppNetworks.Refused(null)!);
         Assert.Equal(["203.0.112.0/22", "2001:db8:1::/48"], ExternalAppNetworks.Refused(" 203.0.112.0/22 ; 2001:db8:1::/48,")!);
-        foreach (var bad in new[] { "203.0.112.1/22", "example.com", "203.0.112.0", "203.0.112.0/22\n  default", "::ffff:0:0/96", "::ffff:1.2.3.0/120", "0.0.0.0/0", "::/0" })
+        foreach (var bad in new[] { "203.0.112.1/22", "example.com", "203.0.112.0", "203.0.112.0/22\n  default", "::ffff:0:0/96", "::ffff:1.2.3.0/120", "::/64", "::ff00:0:0/88", "0.0.0.0/0", "::/0" })
             Assert.Null(ExternalAppNetworks.Refused(bad));
     }
 

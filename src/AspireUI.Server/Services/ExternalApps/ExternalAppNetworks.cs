@@ -64,13 +64,15 @@ public static class ExternalAppNetworks
     }
 
     /// <summary>
-    /// More ranges no declared host and no build may lead to, separated by ";" or ",". Null when one of them is none, or takes in
-    /// the IPv4 addresses in IPv6 form: see <see cref="ExternalAppGateway.RefusedRanges"/>.
+    /// More ranges no declared host and no build may lead to, separated by ";" or ",". Null when one of them is none, or may take in
+    /// the IPv4 addresses in IPv6 form, which begin with 80 bits of zero: see <see cref="ExternalAppGateway.RefusedRanges"/>.
     /// </summary>
     public static IReadOnlyList<string>? Refused(string? setting)
     {
         var ranges = (setting ?? "").Split([';', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(Read).ToList();
-        return ranges.All(r => r is { PrefixLength: > 0 } range && !range.BaseAddress.IsIPv4MappedToIPv6 && !range.Contains(IPAddress.Parse("::ffff:0:0")))
+        return ranges.All(r => r is { PrefixLength: > 0 } range
+                // Not with Contains: that of .NET 10 says yes for 2001:db8::/48.
+                && (range.BaseAddress.AddressFamily == AddressFamily.InterNetwork || range.BaseAddress.GetAddressBytes().Take(10).Any(b => b != 0)))
             ? [.. ranges.Select(r => r!.Value.ToString())] : null;
     }
 }
