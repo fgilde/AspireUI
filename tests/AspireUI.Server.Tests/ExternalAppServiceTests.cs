@@ -1013,28 +1013,32 @@ public class ExternalAppServiceTests
     [Fact, Trait("Category", "Docker")]
     public Task What_one_app_uses_up_is_there_for_another_one() => WithDocker("sleep 600", async (bench, app, project) =>
     {
-        // As many as there may be, each held by a process of its own, and how many there were in the end.
-        const string all = """
-            most=$(cat /proc/sys/fs/inotify/max_user_instances); mkdir -p /tmp/w
-            for i in $(seq $((most + 5))); do inotifyd - /tmp/w >/dev/null 2>&1 & done
-            sleep 3; echo "$most $(ls -l /proc/[0-9]*/fd 2>/dev/null | grep -c inotify)"
-            """;
-        const string one = "mkdir -p /tmp/w; inotifyd - /tmp/w >/dev/null 2>/tmp/said & sleep 1; ls -l /proc/$!/fd 2>/dev/null | grep -q inotify && echo there || cat /tmp/said";
-        string In(string container, string command) => Docker("exec", container, "sh", "-c", command.ReplaceLineEndings("\n"));
-        var image = bench.Store.GetBuild(app.Id, Revision('a'))!.Image!;
-        var other = bench.App("other", "a");
+        string In(string container, string command) => Docker("exec", container, "sh", "-c", command);
+        var other = bench.App("other", "");
+        // Opens them until there are no more, says how many it got, and holds them when it is told to.
+        const string open = "import ctypes,sys,time; c=ctypes.CDLL(None); n=0\nwhile c.inotify_init()>=0: n+=1\nprint(n,flush=True); time.sleep(int(sys.argv[1]))";
+        var folder = Directory.CreateDirectory(Path.Combine(bench.Root, "inotify")).FullName;
+        File.WriteAllText(Path.Combine(folder, "open.py"), open);
+        File.WriteAllText(Path.Combine(folder, "Dockerfile"), $"FROM {HostCapabilities.ProbeImage}\nRUN apk add --no-cache python3\nCOPY --chmod=644 open.py /open.py\nCMD [\"sleep\", \"600\"]\n");
         try
         {
-            Docker("tag", image, bench.Store.GetBuild(other.Id, Revision('a'))!.Image!);
-            Assert.Equal("running", (await bench.Deployed(app, 'a', "preview")).State);
-            Assert.Equal("running", (await bench.Deployed(other, 'a')).State);
-            // More processes than a token gives, or the limit of the container would come first.
-            Docker("update", "--pids-limit", "4096", "--memory", "512m", "--memory-swap", "512m", project + "-app-1");
+            foreach (var one in new[] { app, other })
+            {
+                var image = $"axtest-{one.Id[..12]}:{Revision('b')}";
+                Docker("build", "--label", $"aspireui.external={one.Id}", "--label", "aspireui.external.test=1", "-t", image, folder);
+                bench.Store.SaveBuild(new(one.Id, Revision('b'), "succeeded", "", image, null, "now", "now"));
+            }
+            foreach (var (one, environment) in new[] { (app, "live"), (app, "preview"), (other, "live") })
+                Assert.Equal("running", (await bench.Deployed(one, 'b', environment)).State);
 
-            var counts = In(project + "-app-1", all).Split(' ').Select(int.Parse).ToArray();
-            Assert.Equal(counts[0], counts[1]);
-            Assert.NotEqual("there", In(project.Replace("-live", "-preview") + "-app-1", one));   // the same user: so it was used up
-            Assert.Equal("there", In($"axtest-{other.Id[..12]}-live-app-1", one));
+            var most = int.Parse(In(project + "-app-1", "cat /proc/sys/fs/inotify/max_user_instances"));
+            // A process may be allowed fewer files than that, so several of them hold them.
+            var held = 0;
+            for (var i = 0; i < 40 && held < most; i++)
+                held += int.Parse(In(project + "-app-1", $"python3 /open.py 300 > /tmp/{i} 2>&1 & until [ -s /tmp/{i} ]; do sleep 0.2; done; cat /tmp/{i}"));
+            Assert.Equal(most, held);
+            Assert.Equal("0", In(project.Replace("-live", "-preview") + "-app-1", "python3 /open.py 0"));   // the same user: they are used up
+            Assert.NotEqual("0", In($"axtest-{other.Id[..12]}-live-app-1", "python3 /open.py 0"));
         }
         finally { await Bench.Once(() => { bench.Service.Remove(other, null, data: true); return Task.FromResult(0); }); }
     });
