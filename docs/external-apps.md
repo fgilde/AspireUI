@@ -105,10 +105,14 @@ and make a new one.
 | State | Meaning |
 | --- | --- |
 | `deploying` | It is being started, or a new version is |
-| `running` | Its containers run and the app answers. With a reason beside it, the last deploy failed and the version before it serves |
+| `running` | Its containers run and the app answers. With a reason beside it, the last deploy failed or was cut off; the version in the table is the one that runs |
 | `unhealthy` | It keeps restarting, a part of it is paused or missing, or it does not answer |
 | `stopped` | None of its containers runs |
 | `failed` | It did not come up. The reason has the end of its log |
+
+The reason of a failed deploy stays until the next deploy, start or stop. What AspireUI finds in between, for example that the app does not answer, stands
+below it. The version is **unknown** when a deploy was cut off and what runs is neither the new version nor the one before; the
+application has to deploy again then.
 
 AspireUI looks every ten seconds. Two notes can appear beside a state:
 

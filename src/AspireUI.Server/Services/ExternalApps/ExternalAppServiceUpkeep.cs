@@ -27,23 +27,26 @@ public partial class ExternalAppService
     /// Writes down what a look saw, unless something is being done with the environment or was since
     /// <paramref name="before"/> was read: that counts more than an answer from before it.
     /// </summary>
-    public void Saw(ExternalEnvironment before, string state, string? reason, string? checkedAt)
+    /// <param name="after">The same row with what a look may change: State, Reason, Seen, CheckedAt, Revision and Good.</param>
+    public void Saw(ExternalEnvironment before, ExternalEnvironment after)
     {
-        if ((before.State, before.Reason, before.CheckedAt) == (state, reason, checkedAt)) return;
+        if (before == after) return;
         lock (_gate)   // so that nothing begins in between
         {
             if (_removing.Contains(before.AppId) || _works.ContainsKey(before.AppId + before.Name)) return;
             if (_store.GetEnvironment(before.AppId, before.Name) is not { } now || !Same(now, before)) return;
-            _store.SetState(before.AppId, before.Name, state, reason, checkedAt);
+            // The whole row only when Good goes, and its secrets with it: that needs a key that can be read, which one that answered has.
+            if (before.Good == after.Good) _store.SetState(before.AppId, before.Name, after.State, after.Reason, after.CheckedAt, after.Seen, after.Revision);
+            else _store.SaveEnvironment(now with { State = after.State, Reason = after.Reason, Seen = after.Seen, CheckedAt = after.CheckedAt, Revision = after.Revision, Good = after.Good });
         }
         static bool Same(ExternalEnvironment a, ExternalEnvironment b) =>
-            (a.State, a.Reason, a.CheckedAt, a.Wanted, a.Revision, a.Spec.Revision, a.OverMb) == (b.State, b.Reason, b.CheckedAt, b.Wanted, b.Revision, b.Spec.Revision, b.OverMb);
+            (a.State, a.Reason, a.Seen, a.CheckedAt, a.Wanted, a.Revision, a.Spec.Revision, a.OverMb) == (b.State, b.Reason, b.Seen, b.CheckedAt, b.Wanted, b.Revision, b.Spec.Revision, b.OverMb);
     }
 
     /// <summary>
     /// Starts what is still wanted; done when it runs or has failed. Null when it was not started, because it is not
     /// wanted any more, something else is being done with it, or there is nothing to start by now. A deploy that was cut off
-    /// before its version ever answered goes back to the one that did, if there is one.
+    /// and whose version was never seen to answer goes back to the one that did, if there is one.
     /// </summary>
     /// <param name="looked">When the look was that did not see it run. One that answered after it is left alone.</param>
     /// <param name="how">Asks the Docker host once more, right before the start.</param>

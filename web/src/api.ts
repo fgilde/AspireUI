@@ -608,8 +608,9 @@ export interface ExternalTokenInfo {
   id: string; name: string; prefix: string; createdAt: string; lastUsed?: string | null; revokedAt?: string | null;
   limits: ExternalLimits; privateOrigins: string[]; targetId?: string | null; target?: string | null; apps: number;
 }
+// reason: what the last deploy, start or stop said; seen: what the last look at the Docker host found. No revision: nobody can say which runs.
 export interface ExternalEnvironmentInfo {
-  name: string; state: string; reason?: string | null; note?: string | null; wanted: boolean; checkedAt?: string | null; revision: string;
+  name: string; state: string; reason?: string | null; seen?: string | null; note?: string | null; wanted: boolean; checkedAt?: string | null; revision?: string | null;
   usedKb?: number | null; dataLimitMb: number; overLimit: boolean; address?: string | null;
 }
 export interface ExternalAppInfo {

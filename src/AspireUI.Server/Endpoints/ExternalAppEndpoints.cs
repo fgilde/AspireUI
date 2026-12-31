@@ -269,7 +269,13 @@ public static class ExternalAppEndpoints
 
     // Without our own id and the name of the image, which are nobody's business outside.
     private static object BuildView(ExternalBuild b) => new { b.Revision, b.State, b.Error, b.Log, b.CreatedAt, b.FinishedAt };
-    private static object EnvironmentView(ExternalEnvironment e) => new { e.Name, e.Revision, e.State, e.Reason, e.Wanted, e.CheckedAt, e.Note };
+    // The reason: first what the last deploy, start or stop said, then what the last look found.
+    private static object EnvironmentView(ExternalEnvironment e) => new
+    {
+        e.Name, Revision = RevisionOf(e), e.State,
+        Reason = e.Reason is not null && e.Seen is not null ? $"{e.Reason}\n{e.Seen}" : e.Reason ?? e.Seen, e.Wanted, e.CheckedAt, e.Note,
+    };
+    internal static string? RevisionOf(ExternalEnvironment e) => e.Revision is "" ? null : e.Revision;
     private static IResult Accepted(ExternalBuild build) => Results.Json(BuildView(build), statusCode: StatusCodes.Status202Accepted);
     private static IResult Invalid(string message) => Error(StatusCodes.Status422UnprocessableEntity, "external.invalid", message);
 

@@ -98,7 +98,7 @@ public static class ExternalAppAdminEndpoints
             volumes = new[] { "live", "preview" }.Select(e => ExternalAppStore.DockerName(a.Id, e) + "_data"),
             environments = store.ListEnvironments(a.Id).Select(e => new
             {
-                e.Name, e.State, e.Reason, e.Note, e.Wanted, e.CheckedAt, e.Revision, e.UsedKb, overLimit = e.OverMb is not null,
+                e.Name, e.State, e.Reason, e.Seen, e.Note, e.Wanted, e.CheckedAt, Revision = ExternalAppEndpoints.RevisionOf(e), e.UsedKb, overLimit = e.OverMb is not null,
                 dataLimitMb = ExternalAppService.DataLimit(e.Spec, token),
                 address = targets.Find(token.TargetId) is { } target ? $"{target.HostForUrls()}:{e.HostPort}" : null,
             }),

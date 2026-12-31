@@ -45,6 +45,7 @@ public class ExternalAppStore
         AddColumn("external_environments", "over_mb", "INTEGER");
         AddColumn("external_environments", "note", "TEXT");
         AddColumn("external_environments", "used_kb", "INTEGER");
+        AddColumn("external_environments", "seen", "TEXT");
     }
 
     private void AddColumn(string table, string name, string type)
@@ -302,7 +303,7 @@ public class ExternalAppStore
     {
         Require(IsAppId(environment.AppId), "app id");
         Require(IsEnvironment(environment.Name), "environment");
-        Require(IsRevision(environment.Revision) && IsRevision(environment.Spec.Revision), "revision");
+        Require((environment.Revision == "" || IsRevision(environment.Revision)) && IsRevision(environment.Spec.Revision), "revision");
         // A plain key passed by mistake would stand in the row as it is.
         Require(Reveal(environment.GatewayKeyRef) is not null, "reference of the gateway key");
         lock (_writes)
@@ -319,19 +320,19 @@ public class ExternalAppStore
             {
                 Spec = Kept(environment.Spec), Good = environment.Good is { } good ? good with { Spec = Kept(good.Spec) } : null,
             };
-            Execute($"INSERT OR REPLACE INTO external_environments ({EnvironmentColumns}) VALUES ($a,$n,$r,$s,$w,$p,$g,$d,$y,$c,$l,$o,$t,$u)",
+            Execute($"INSERT OR REPLACE INTO external_environments ({EnvironmentColumns}) VALUES ($a,$n,$r,$s,$w,$p,$g,$d,$y,$c,$l,$o,$t,$u,$e)",
                 ("$a", saved.AppId), ("$n", saved.Name), ("$r", saved.Revision), ("$s", saved.State), ("$w", saved.Reason),
                 ("$p", saved.HostPort), ("$g", saved.GatewayKeyRef), ("$d", ToJson(saved.Spec)), ("$y", saved.Wanted ? 1 : 0),
                 ("$c", saved.CheckedAt), ("$l", saved.Good is null ? null : ToJson(saved.Good)), ("$o", saved.OverMb), ("$t", saved.Note),
-                ("$u", saved.UsedKb));
+                ("$u", saved.UsedKb), ("$e", saved.Seen));
             if (before is not null) Forget(References(before).Except(References(saved)));
             return saved;
         }
     }
 
-    public void SetState(string appId, string name, string state, string? reason, string? checkedAt) =>
-        Execute("UPDATE external_environments SET state=$s, reason=$w, checked_at=$c WHERE app_id=$a AND name=$n",
-            ("$a", appId), ("$n", name), ("$s", state), ("$w", reason), ("$c", checkedAt));
+    public void SetState(string appId, string name, string state, string? reason, string? checkedAt, string? seen = null, string? revision = null) =>
+        Execute("UPDATE external_environments SET state=$s, reason=$w, checked_at=$c, seen=$e, revision=coalesce($r,revision) WHERE app_id=$a AND name=$n",
+            ("$a", appId), ("$n", name), ("$s", state), ("$w", reason), ("$c", checkedAt), ("$e", seen), ("$r", revision));
 
     /// <summary>What is to be known of an environment and changes nothing; null when there is nothing.</summary>
     public void SetNote(string appId, string name, string? note) =>
@@ -397,7 +398,7 @@ public class ExternalAppStore
     private const string TokenColumns = "id,name,prefix,created_at,last_used,limits,private_origins,target_id,revoked_at";
     private const string AppColumns = "id,token_id,external_id,name,owner,labels,keep";
     private const string BuildColumns = "app_id,revision,state,log,image,error,created_at,finished_at";
-    private const string EnvironmentColumns = "app_id,name,revision,state,reason,host_port,gateway_key_ref,spec,wanted,checked_at,good,over_mb,note,used_kb";
+    private const string EnvironmentColumns = "app_id,name,revision,state,reason,host_port,gateway_key_ref,spec,wanted,checked_at,good,over_mb,note,used_kb,seen";
 
     private static ExternalToken ReadToken(SqliteDataReader r) => new(r.GetString(0), r.GetString(1), r.GetString(2),
         r.GetString(3), Text(r, 4), FromJson<ExternalAppLimits>(r.GetString(5)), FromJson<List<string>>(r.GetString(6)), Text(r, 7), Text(r, 8));
@@ -411,7 +412,7 @@ public class ExternalAppStore
     private static ExternalEnvironment ReadEnvironment(SqliteDataReader r) => new(r.GetString(0), r.GetString(1), r.GetString(2),
         r.GetString(3), Text(r, 4), r.GetInt32(5), r.GetString(6), FromJson<ExternalDeploy>(r.GetString(7)), r.GetInt32(8) != 0, Text(r, 9),
         Text(r, 10) is { } good ? FromJson<ExternalGood>(good) : null, r.IsDBNull(11) ? null : r.GetInt32(11), Text(r, 12),
-        r.IsDBNull(13) ? null : r.GetInt64(13));
+        r.IsDBNull(13) ? null : r.GetInt64(13), Text(r, 14));
 
     private static string? Text(SqliteDataReader r, int column) => r.IsDBNull(column) ? null : r.GetString(column);
     private static string ToJson<T>(T value) => JsonSerializer.Serialize(value, Json);

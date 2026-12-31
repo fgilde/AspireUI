@@ -212,16 +212,16 @@ public class ExternalAppStoreTests
         {
             conn.Open();
             using var cmd = conn.CreateCommand();
-            cmd.CommandText = "ALTER TABLE external_environments DROP COLUMN good; ALTER TABLE external_tokens DROP COLUMN seeded";
+            cmd.CommandText = "ALTER TABLE external_environments DROP COLUMN good; ALTER TABLE external_environments DROP COLUMN seen; ALTER TABLE external_tokens DROP COLUMN seeded";
             cmd.ExecuteNonQuery();
         }
         var store = new ExternalAppStore(db, new SecretStore(db));
         var app = new ExternalApp(ExternalAppStore.NewAppId(), Token(store).Id, "app-1", "Orders", "kim", new Dictionary<string, string>(), []);
         store.SaveApp(app);
 
-        store.SaveEnvironment(Environment(store, app.Id) with { Good = new(Environment(store, app.Id).Spec, "then") });
+        store.SaveEnvironment(Environment(store, app.Id) with { Good = new(Environment(store, app.Id).Spec, "then"), Seen = "seen" });
 
-        Assert.Equal("then", store.GetEnvironment(app.Id, "live")!.Good!.CheckedAt);
+        Assert.Equal(("then", "seen"), store.GetEnvironment(app.Id, "live") is { } row ? (row.Good!.CheckedAt, row.Seen) : default);
     }
 
     [Fact]

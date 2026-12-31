@@ -23,6 +23,7 @@ public enum ExternalStart { None, Missing, Anew }
 public partial class ExternalAppService
 {
     public const string Restarted = "AspireUI was restarted during the deployment. Deploy again.";
+    internal const string CameUp = "AspireUI was restarted during the deployment, but the version came up and answers.";
     public const string NoTarget = "AspireUI does not know the Docker host of this app any more, so nothing can be removed there. "
         + "An administrator of AspireUI can remove its records.";
     public const int MostLogLines = 2000;
@@ -164,13 +165,13 @@ public partial class ExternalAppService
             if (row.OverMb is { } over) throw OverLimit(over);
             var found = row;
             var wentBack = how is not null && row.Reason?.EndsWith(WentBack, StringComparison.Ordinal) == true;
-            if (how is not null && row is { CheckedAt: null, Good: { } good })
+            if (how is not null && row is { CheckedAt: null, Good: { } good, Revision: not "" })   // not when a version ran that nobody knows: it may be the new one
                 (row, wentBack) = (row with { Spec = good.Spec, Revision = good.Spec.Revision, CheckedAt = good.CheckedAt, Good = null }, true);
             RequireImage(app, row.Spec.Revision);
             var start = how?.Invoke(found) ?? ExternalStart.Anew;
             if (start == ExternalStart.None) { End(app, environment, work); return null; }
             if (wentBack) start = ExternalStart.Anew;   // what runs may still be of the deploy that was cut off
-            row = _store.SaveEnvironment(row with { Wanted = true, State = "deploying", Reason = wentBack ? WentBack : null });
+            row = _store.SaveEnvironment(row with { Wanted = true, State = "deploying", Reason = wentBack ? WentBack : null, Seen = null });
             InBackground(target, app, environment, work, () => Bring(target, app, row, null, work.Stop.Token, start));
             return work.Done.Task;
         }
@@ -194,7 +195,7 @@ public partial class ExternalAppService
             if (!stop.IsCancellationRequested) _store.SetState(app.Id, row.Name, "failed", row.Reason is { } said ? $"{problem}\n{said}" : problem, row.CheckedAt);
             return;
         }
-        var back = _store.SaveEnvironment(previous with { State = "deploying" });
+        var back = _store.SaveEnvironment(previous with { State = "deploying", Revision = previous.Spec.Revision, Seen = null });
         if (!back.Wanted) Compose(target, project, UpTime, stop, "stop");
         else if (Up(target, app, back, stop) is not null) problem += "\nThe version before could not be started again.";
         if (!stop.IsCancellationRequested) _store.SetState(app.Id, back.Name, "failed", problem, back.CheckedAt);

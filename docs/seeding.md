@@ -206,17 +206,28 @@ reads what is written there and asks nobody, so it can be about ten seconds old.
 | State | Seen by a look |
 | --- | --- |
 | `running` | Its containers run, and the app answered when it was last asked |
-| `unhealthy` | It keeps restarting, a part of it is paused or does not run, or the app does not answer its health path. `reason` says which |
+| `unhealthy` | It keeps restarting, a part of it is paused or does not run, or the app does not answer its health path. The last line of `reason` says which |
 | `stopped` | None of its containers runs |
 
 Whether the containers run is asked at every look. The app itself is asked through its gateway: once a minute while it is
 well, at every look while it is not. `checkedAt` is the last time it answered.
 
 A `failed` environment whose containers run and whose app answers becomes `running`, because that is what a visitor finds: the
-version before the failed one serves. The `reason` stays and says why the deploy failed, until the next deploy, start or stop.
-So `running` with a `reason` means: it works, but the last deploy did not. A `failed` environment that does not run stays `failed`.
+version before the failed one serves. A `failed` environment that does not run stays `failed`.
 
-When the Docker host does not answer, nothing is concluded from that: the state stays as it was last seen, and `reason` says
+The `reason` can hold two things. First comes what the last deploy, start or stop had to say, such as why a deploy failed. It stays
+until the next deploy, start or stop, whatever is seen in between. After it, in a line of its own, comes what the last look found, such
+as `It does not answer.`, and that goes when it is no longer so. So `running` with a `reason` means: it works, but the last deploy did not go as it should.
+
+`revision` is the version that runs. After a deploy that a restart of AspireUI cut off that can be the new one or the one before,
+so the look compares the image of the container with both:
+
+- It is the new one and it answers: `revision` and `checkedAt` are its own, and the `reason` is `AspireUI was restarted during the
+  deployment, but the version came up and answers.`
+- It is the one before: `revision` says so, and the `reason` asks for another deploy.
+- It is neither: `revision` is `null`. Deploy again to be sure.
+
+When the Docker host does not answer, nothing is concluded from that: the state stays as it was last seen, and the last line of `reason` says
 `Not asked since …` with the time of the last answer.
 
 ##### The data limit
@@ -250,7 +261,8 @@ was stopped, by hand or for its data, is not started.
 - When the app runs and only its gateway does not, the gateway is started and the app stays as it is.
 - When a part of it is paused or Docker is restarting it, nothing is done. The `reason` says so, or the server's log when the
   environment is `failed`.
-- A deploy that the restart cut off, and whose containers do not run, goes back to the version before it, if there is one. The
+- A deploy that the restart cut off, and whose containers do not run, goes back to the version before it, if there is one, and if the
+  new one was never seen to answer. The
   `reason` is then `A restart of AspireUI cut the deployment off. The version before it was started again. Deploy again for the
   new one.` Without a version before it the new one is started.
 

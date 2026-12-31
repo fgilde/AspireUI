@@ -21,7 +21,7 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
     Func<DeployTarget, Task<ExternalProbeResult>> ready, string probePrefix = ExternalAppProbe.NamePrefix, TimeProvider? time = null,
     Action<string>? log = null, TimeSpan? every = null) : BackgroundService
 {
-    private const string PsFormat = """[{{json .Names}},{{json (.Label "com.docker.compose.project")}},{{json (.Label "com.docker.compose.service")}},{{json .State}},{{json .Status}},{{json .CreatedAt}},{{json (.Label "aspireui.external")}}]""";
+    private const string PsFormat = """[{{json .Names}},{{json (.Label "com.docker.compose.project")}},{{json (.Label "com.docker.compose.service")}},{{json .State}},{{json .Status}},{{json .CreatedAt}},{{json (.Label "aspireui.external")}},{{json .Image}}]""";
     private const string NotAsked = "Not asked since ";
     private const string NotRunning = "It does not run on the Docker host.";
 
@@ -41,7 +41,7 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
     /// <summary>A probe can take up to twelve times two minutes.</summary>
     private static readonly TimeSpan ProbeAge = TimeSpan.FromHours(1);
 
-    private sealed record Container(string Name, string Project, string Service, string State, string Status, string CreatedAt, string AppId)
+    private sealed record Container(string Name, string Project, string Service, string State, string Status, string CreatedAt, string AppId, string Image)
     {
         // "Paused" is not running and not ended either.
         public bool Alive => State is not ("exited" or "created" or "dead" or "removing");
@@ -160,9 +160,9 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
             _looks[place.Id] = (last, null);
             Tell("look " + place.Id, $"external apps: target {place.Id} does not say what runs there: {problem}");
             var since = Stamp(last);
-            // The last state stays. A reason that says more than this one does too.
-            foreach (var row in rows.Where(r => r.State is not ("deploying" or "failed") && (r.State == "unhealthy" && r.OverMb is null || r.Reason is null or NotRunning || IsNotAsked(r))))
-                service.Saw(row, row.State, $"{NotAsked}{since} UTC: {(place.Target is null ? "AspireUI does not know its Docker host any more" : "the Docker host does not answer")}.", row.CheckedAt);
+            // The last state stays, and so does what the last deploy said.
+            foreach (var row in rows.Where(r => r.State is not ("deploying" or "failed")))
+                service.Saw(row, row with { Seen = $"{NotAsked}{since} UTC: {(place.Target is null ? "AspireUI does not know its Docker host any more" : "the Docker host does not answer")}." });
             return;
         }
         _told.TryRemove("look " + place.Id, out _);
@@ -175,7 +175,7 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
     {
         var said = Ask(target, LookTime, ["ps", "--all", "--no-trunc", .. filters.SelectMany(f => new[] { "--filter", f }), "--format", PsFormat]);
         if (!said.Ok) return (null, said.Log);
-        return Lines(said.Log, 7) is { } lines ? ([.. lines.Select(l => new Container(l[0], l[1], l[2], l[3], l[4], l[5], l[6]))], null) : (null, "its answer cannot be read");
+        return Lines(said.Log, 8) is { } lines ? ([.. lines.Select(l => new Container(l[0], l[1], l[2], l[3], l[4], l[5], l[6], l[7]))], null) : (null, "its answer cannot be read");
     }
 
     /// <param name="row">As it was before docker was asked.</param>
@@ -183,20 +183,40 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
     {
         // A deploy says itself what becomes of it.
         if (row.State == "deploying") return;
-        var (state, reason, answered) = await Judge(target, row, parts);
+        var (state, seen, answered) = await Judge(target, row, parts);
+        var now = _time.GetUtcNow().UtcDateTime.ToString("O");
         // What failed stays failed until the app is well: the version before a failed deploy, or one that came up after all.
-        // The reason stays also then, for the author of the deploy, until the next deploy, start or stop.
-        if (row.State == "failed" && state != "running") return;
-        if (state == "running" && row.State is "running" or "failed" && !IsNotAsked(row)) reason = row.Reason;
-        // Good for the first time is for a deploy or a start to say, which know the version.
-        service.Saw(row, state, row.OverMb is { } over ? ExternalAppService.OverReason(over) : reason,
-            answered && row.CheckedAt is not null ? _time.GetUtcNow().UtcDateTime.ToString("O") : row.CheckedAt);
+        // What the deploy said stays also then, for its author, until the next deploy, start or stop. Good for the first time
+        // is for a deploy or a start to say, which know the version.
+        var after = row.State == "failed" && state != "running" ? row
+            : row with { State = state, Seen = seen, CheckedAt = answered && row.CheckedAt is not null ? now : row.CheckedAt };
+        // Why it was stopped is not true any more of one that somebody started past this server.
+        if (row is { State: "stopped", Wanted: false } && state != "stopped") after = after with { Reason = null };
+        if (row.OverMb is { } over) after = after with { Reason = ExternalAppService.OverReason(over) };
+        service.Saw(row, CutOff(row) ? WhichRuns(row, after, parts, answered, now) : after);
     }
 
-    private async Task<(string State, string? Reason, bool Answered)> Judge(DeployTarget target, ExternalEnvironment row, List<Container> parts)
+    // A deploy or a start that did not come to its end: the containers may be of the version the row wants or of the one before.
+    private static bool CutOff(ExternalEnvironment row) => row.Reason == ExternalAppService.Restarted || row is { CheckedAt: null, Good: not null };
+
+    // By the tag of the image, which has the id of the app and the whole revision in it, on the container that was found by
+    // the id and the project. Docker names an image by its id once the tag is of another one, and that is neither version.
+    private ExternalEnvironment WhichRuns(ExternalEnvironment row, ExternalEnvironment after, List<Container> parts, bool answered, string now)
     {
-        var kept = IsNotAsked(row) ? null : row.Reason;
-        if (!parts.Any(p => p.Alive)) return ("stopped", row.State == "stopped" && kept is not null ? kept : row.Wanted ? NotRunning : null, false);
+        if (parts.FirstOrDefault(p => p is { Service: "app", Alive: true }) is not { } app) return after;
+        bool Runs(string revision) => store.GetBuild(row.AppId, revision)?.Image == app.Image;
+        // First: a deploy of the same version with other settings has the same image, and which settings run it does not say.
+        if (row.Good is { } good && Runs(good.Spec.Revision)) return after with { Revision = good.Spec.Revision };
+        if (!Runs(row.Spec.Revision)) return after with { Revision = "" };
+        after = after with { Revision = row.Spec.Revision };
+        return answered && row.CheckedAt is null
+            ? after with { CheckedAt = now, Good = null, Reason = row.Reason == ExternalAppService.Restarted ? ExternalAppService.CameUp : after.Reason } : after;
+    }
+
+    private async Task<(string State, string? Seen, bool Answered)> Judge(DeployTarget target, ExternalEnvironment row, List<Container> parts)
+    {
+        var kept = row.Seen?.StartsWith(NotAsked, StringComparison.Ordinal) == true ? null : row.Seen;
+        if (!parts.Any(p => p.Alive)) return ("stopped", row.Wanted ? NotRunning : null, false);
         if (parts.FirstOrDefault(p => p.State == "paused") is { } paused) return ("unhealthy", $"{paused.Service} is paused on the Docker host.", false);
         var (health, detail) = HostingService.HealthOf(parts.Select(p => new ServiceStatus(p.Name, p.Service, "", p.State, p.Status, "")));
         if (health == "starting") return (row.State, kept, false);
@@ -358,7 +378,6 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
 
     private static string Key(string appId, string environment) => $"{appId} {environment}";
     private static string Stamp(DateTimeOffset at) => at.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
-    private static bool IsNotAsked(ExternalEnvironment row) => row.Reason?.StartsWith(NotAsked, StringComparison.Ordinal) == true;
 
     private List<Container> Of(List<Container> seen, ExternalEnvironment row)
     {

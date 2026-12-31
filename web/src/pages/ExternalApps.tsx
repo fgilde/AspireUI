@@ -207,7 +207,7 @@ export function ExternalApps() {
                         <Table.Td>{e?.name ?? <Text size="sm" c="dimmed">none</Text>}</Table.Td>
                         <Table.Td miw={230} maw={340}>{e ? <State e={e} /> : <Text size="sm" c="dimmed">not deployed</Text>}
                           {e?.state === "stopped" && e.wanted && !a.hostGone && (
-                            <Text size="xs" mt={4}>AspireUI starts it again the next time AspireUI itself starts. To prevent that, stop it here.</Text>
+                            <Text size="xs" mt={4}>It starts again the next time AspireUI starts. To prevent that, stop it here.</Text>
                           )}
                           {a.hostGone && <Text size="xs" mt={4}>Its Docker host was removed from AspireUI, so it cannot be stopped or started here. What runs there goes on.</Text>}
                         </Table.Td>
@@ -222,7 +222,8 @@ export function ExternalApps() {
                             <Text size="xs" c="dimmed">of {e.dataLimitMb} MB</Text>
                           </>}
                         </Table.Td>
-                        <Table.Td>{e && <Text size="xs" ff="monospace" title={e.revision}>{e.revision.slice(0, 12)}</Text>}</Table.Td>
+                        <Table.Td>{e && (e.revision ? <Text size="xs" ff="monospace" title={e.revision}>{e.revision.slice(0, 12)}</Text>
+                          : <Text size="xs" c="dimmed" title="A deploy was cut off, and what runs is neither the version it was for nor the one before">unknown</Text>)}</Table.Td>
                         <Table.Td><Text size="xs" ff="monospace" style={{ whiteSpace: "nowrap" }}>{e?.address}</Text></Table.Td>
                         <Table.Td w={40}>
                           <Menu position="bottom-end" withArrow>
@@ -289,6 +290,7 @@ function State({ e }: { e: ExternalEnvironmentInfo }) {
           <Text size="xs" c="dimmed" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{e.reason}</Text>
         </Spoiler>
       )}
+      {e.seen && <Text size="xs" mt={4}>{e.seen}</Text>}
       {e.note && (
         <Group gap={4} wrap="nowrap" align="flex-start" mt={4}>
           <IconAlertTriangle size={13} color="var(--mantine-color-orange-6)" style={{ flexShrink: 0, marginTop: 2 }} />

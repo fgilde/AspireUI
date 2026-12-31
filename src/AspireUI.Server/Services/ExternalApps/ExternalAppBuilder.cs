@@ -465,7 +465,7 @@ public class ExternalAppBuilder
     private void Prune(DeployTarget target, ExternalApp app)
     {
         var builds = _store.ListBuilds(app.Id);
-        var keep = _store.ListEnvironments(app.Id).SelectMany(e => new[] { e.Revision, e.Spec.Revision })
+        var keep = _store.ListEnvironments(app.Id).SelectMany(e => new[] { e.Revision, e.Spec.Revision, e.Good?.Spec.Revision ?? "" })
             .Concat(_store.Find(app.TokenId, app.ExternalId)?.Keep ?? app.Keep)
             .Concat(builds.Where(b => b.State == "succeeded").Take(GoodToKeep).Select(b => b.Revision)).ToHashSet();
         foreach (var old in builds.Where(b => b.State == "succeeded" && !keep.Contains(b.Revision)))

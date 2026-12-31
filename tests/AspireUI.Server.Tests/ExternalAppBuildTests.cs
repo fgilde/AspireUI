@@ -716,18 +716,20 @@ public class ExternalAppBuildTests
     {
         using var bench = new Bench();
         var app = bench.App("app-1", Revision('0'));
-        foreach (var c in "012345")
+        foreach (var c in "0123456")
         {
             if (c == '3')
-                bench.Store.SaveEnvironment(new(app.Id, "live", Revision('1'), "running", null, 20001, bench.Store.Keep("key", "test"),
-                    new(Revision('1'), 8080, null, [], new Dictionary<string, string>(), null, null, null), true, null));
+                bench.Store.SaveEnvironment(new(app.Id, "live", "", "running", null, 20001, bench.Store.Keep("key", "test"),
+                    new(Revision('1'), 8080, null, [], new Dictionary<string, string>(), null, null, null), true, null,
+                    // The one to go back to, also while nobody can say which one runs.
+                    new(new(Revision('2'), 8080, null, [], new Dictionary<string, string>(), null, null, null), "then")));
             bench.Enqueue(app, Revision(c));
             await bench.Ended(app, Revision(c));
         }
 
-        await Until(() => bench.Store.ListBuilds(app.Id).Count == 5);
-        Assert.Equal(["0", "1", "3", "4", "5"], bench.Store.ListBuilds(app.Id).Select(b => b.Revision[..1]).Order());
-        Assert.Equal([$"image rm axtest-{app.Id[..12]}:{Revision('2')}"], bench.Docker.Lines.Where(l => l.StartsWith("image rm")));
+        await Until(() => bench.Store.ListBuilds(app.Id).Count == 6);
+        Assert.Equal(["0", "1", "2", "4", "5", "6"], bench.Store.ListBuilds(app.Id).Select(b => b.Revision[..1]).Order());
+        Assert.Equal([$"image rm axtest-{app.Id[..12]}:{Revision('3')}"], bench.Docker.Lines.Where(l => l.StartsWith("image rm")));
     }
 
     // ---- with docker

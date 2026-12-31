@@ -324,6 +324,27 @@ public class ExternalAppAdminTests(ExternalAppFactory f) : IClassFixture<Externa
         await Expect(HttpStatusCode.NotFound, "external.not_found", await admin.PostAsync($"{Admin}apps/app-1/live/stop", null));
     }
 
+    // The deploy first, and then what a look found; and no version when nobody can say which one runs.
+    [Fact]
+    public async Task What_the_deploy_said_and_what_a_look_found_are_both_shown()
+    {
+        var (_, app, caller, _) = await Running();
+        var (admin, _) = await SignedIn(true);
+        Store.SaveEnvironment(Store.GetEnvironment(app.Id, "live")! with { State = "unhealthy", Reason = "It did not come up.", Seen = "It does not answer.", Revision = "" });
+
+        var seen = (await AppOf(admin, app)).GetProperty("environments")[0];
+        Assert.Equal(("It did not come up.", "It does not answer.", JsonValueKind.Null),
+            (seen.GetProperty("reason").GetString(), seen.GetProperty("seen").GetString(), seen.GetProperty("revision").ValueKind));
+        async Task<JsonElement> Asked() => (await caller.GetFromJsonAsync<JsonElement>("/api/external/apps/app-1")).GetProperty("environments")[0];
+        Assert.Equal(("It did not come up.\nIt does not answer.", JsonValueKind.Null),
+            await Asked() is var both ? (both.GetProperty("reason").GetString(), both.GetProperty("revision").ValueKind) : default);
+        foreach (var (reason, look) in new[] { ("why", null), (null, "why"), ((string?)null, (string?)null) })
+        {
+            Store.SetState(app.Id, "live", "running", reason, "then", look);
+            Assert.Equal(reason ?? look, (await Asked()).GetProperty("reason").GetString());
+        }
+    }
+
     // Ended past AspireUI, for example with "docker stop": the next start of AspireUI would start it again.
     [Fact]
     public async Task An_app_that_does_not_run_and_is_still_wanted_can_be_stopped_for_good()

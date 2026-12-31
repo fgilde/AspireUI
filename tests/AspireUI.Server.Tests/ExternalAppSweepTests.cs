@@ -38,12 +38,16 @@ public class ExternalAppSweepTests
 
     private static string Project(ExternalApp app, string environment = "live") => $"axtest-{app.Id[..12]}-{environment}";
 
-    private static string Line(string name, string project, string service, string state, string status, string appId, string created = "2026-01-01 10:00:00 +0100 CET") =>
-        JsonSerializer.Serialize(new[] { name, project, service, state, status, created, appId });
+    private static string Line(string name, string project, string service, string state, string status, string appId, string created = "2026-01-01 10:00:00 +0100 CET", string image = "gateway") =>
+        JsonSerializer.Serialize(new[] { name, project, service, state, status, created, appId, image });
 
     /// <summary>What "ps" says about both containers of an environment.</summary>
-    private static string Both(ExternalApp app, string environment = "live", string state = "running", string status = "Up 5 minutes", string created = "2026-01-01 10:00:00 +0100 CET") =>
-        string.Join('\n', new[] { "app", "gateway" }.Select(s => Line($"{Project(app, environment)}-{s}-1", Project(app, environment), s, state, status, app.Id, created)));
+    private static string Both(ExternalApp app, string environment = "live", string state = "running", string status = "Up 5 minutes", string created = "2026-01-01 10:00:00 +0100 CET",
+        string? image = null) =>
+        string.Join('\n', new[] { "app", "gateway" }.Select(s => Line($"{Project(app, environment)}-{s}-1", Project(app, environment), s, state, status, app.Id, created,
+            s == "app" ? image ?? Image(app, 'a') : "gateway")));
+
+    private static string Image(ExternalApp app, char revision) => $"axtest-{app.Id[..12]}:{Revision(revision)}";
 
     private const string LookLine = "ps --all --no-trunc --filter label=aspireui.external --format", OneLine = "ps --all --no-trunc --filter label=aspireui.external=";
     private static void Ps(Bench bench, params string[] lines)
@@ -95,7 +99,7 @@ public class ExternalAppSweepTests
         Assert.StartsWith("ps --all --no-trunc --filter label=aspireui.external --format ", Assert.Single(bench.Lines));
         Assert.Equal(["stopped", "unhealthy", "unhealthy", "stopped", .. Enumerable.Repeat("running", 6)], apps.Select(a => Row(bench, a).State));
         Assert.All(apps, a => Assert.Equal("running", Row(bench, a, "preview").State));
-        Assert.Equal("app keeps restarting.", Row(bench, apps[1]).Reason);
+        Assert.Equal((null, "app keeps restarting."), (Row(bench, apps[1]).Reason, Row(bench, apps[1]).Seen));
         Assert.All(apps.Take(4), a => Assert.Equal((true, "then"), (Row(bench, a).Wanted, Row(bench, a).CheckedAt)));
         Assert.All(apps.Skip(4), a => Assert.NotEqual("then", Row(bench, a).CheckedAt));
     }
@@ -112,13 +116,13 @@ public class ExternalAppSweepTests
         var sweep = Sweep(bench, clock);
 
         await sweep.Look();
-        Assert.Equal(("unhealthy", "It does not answer.", "then"), Row(bench, app) is var row ? (row.State, row.Reason, row.CheckedAt) : default);
+        Assert.Equal(("unhealthy", "It does not answer.", "then"), Row(bench, app) is var row ? (row.State, row.Seen, row.CheckedAt) : default);
 
         // Better at the next look, and then asked once a minute only.
         var asked = 0;
         bench.Answering = _ => { asked++; return true; };
         await sweep.Look();
-        Assert.Equal(("running", null), Row(bench, app) is var good ? (good.State, good.Reason) : default);
+        Assert.Equal(("running", null, null), Row(bench, app) is var good ? (good.State, good.Reason, good.Seen) : default);
         Assert.NotEqual("then", Row(bench, app).CheckedAt);
         // Only a deploy or a start says of a version for the first time that it is good.
         Assert.Equal(("running", null), Row(bench, unchecked_) is var other ? (other.State, other.CheckedAt) : default);
@@ -136,7 +140,7 @@ public class ExternalAppSweepTests
         { false, "stopped" },
         { true, "not json" },
         { true, """["a","b"]""" },
-        { true, """[1,2,3,4,5,6,7]""" },
+        { true, """[1,2,3,4,5,6,7,8]""" },
         { true, """{"Names":"x"}""" },
     };
 
@@ -168,17 +172,17 @@ public class ExternalAppSweepTests
         Assert.All(bench.Lines, l => Assert.StartsWith("ps ", l));
         var row = Row(bench, app);
         Assert.Equal(("running", true, "then"), (row.State, row.Wanted, row.CheckedAt));
-        Assert.Matches(@"\ANot asked since \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC: the Docker host does not answer\.\z", row.Reason);
-        Assert.StartsWith("Not asked since", Row(bench, app, "preview").Reason);
+        Assert.Matches(@"\ANot asked since \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC: the Docker host does not answer\.\z", row.Seen);
+        Assert.StartsWith("Not asked since", Row(bench, app, "preview").Seen);
         Assert.Equal(("failed", "why"), Row(bench, failed) is var f ? (f.State, f.Reason) : default);
         Assert.Equal(("stopped", "over"), Row(bench, over) is var o ? (o.State, o.Reason) : default);
         Assert.Single(bench.Log);   // said once, not at every look
-        Assert.DoesNotContain("10.1.2.3", row.Reason);
+        Assert.DoesNotContain("10.1.2.3", row.Seen);
 
         Ps(bench, Both(app));
         await sweep.Look();
-        Assert.Equal(("running", null), Row(bench, app) is var again ? (again.State, again.Reason) : default);
-        Assert.Equal(("stopped", null), Row(bench, app, "preview") is var still ? (still.State, still.Reason) : default);
+        Assert.Equal(("running", null), Row(bench, app) is var again ? (again.State, again.Seen) : default);
+        Assert.Equal(("stopped", null), Row(bench, app, "preview") is var still ? (still.State, still.Seen) : default);
     }
 
     [Fact]
@@ -194,7 +198,7 @@ public class ExternalAppSweepTests
 
         Assert.Empty(bench.Runs);
         Assert.Equal(("running", "then"), Row(bench, app) is var row ? (row.State, row.CheckedAt) : default);
-        Assert.Matches(@"\ANot asked since .* UTC: AspireUI does not know its Docker host any more\.\z", Row(bench, app).Reason);
+        Assert.Matches(@"\ANot asked since .* UTC: AspireUI does not know its Docker host any more\.\z", Row(bench, app).Seen);
     }
 
     // A deploy says itself what becomes of it, and the reason of a failure is what its author needs, also when the version
@@ -256,6 +260,151 @@ public class ExternalAppSweepTests
         Assert.Equal(("running", null, Revision('c')), await bench.Deployed(app, 'c') is var next ? (next.State, next.Reason, next.Revision) : default);
     }
 
+    [Fact]
+    public async Task What_the_last_deploy_said_stays_whatever_the_looks_find()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        await bench.Deployed(app, 'a');
+        bench.Answering = revision => revision != Revision('b');
+        var said = (await bench.Deployed(app, 'b')).Reason;
+        Assert.StartsWith("It did not answer within", said);
+        await Task.Delay(100);
+        var clock = new Clock();
+        var sweep = Sweep(bench, clock);
+        async Task Look(string state, string? seen)
+        {
+            clock.Now += TimeSpan.FromMinutes(2);   // so that the app is asked too
+            await sweep.Look();
+            Assert.Equal((state, said, seen, Revision('a')), Row(bench, app) is var row ? (row.State, row.Reason, row.Seen, row.Revision) : default);
+        }
+        Ps(bench, Both(app));
+        await Look("running", null);
+        bench.Answering = _ => false;
+        await Look("unhealthy", "It does not answer.");
+        bench.Answering = _ => true;
+        await Look("running", null);
+        Ps(bench);
+        await Look("stopped", "It does not run on the Docker host.");
+        Ps(bench, Both(app, state: "paused", status: "Up 5 minutes (Paused)"));
+        await Look("unhealthy", "app is paused on the Docker host.");
+        bench.Answers["ps "] = new(false, "no");
+        await sweep.Look();
+        Assert.Equal(("unhealthy", said), Row(bench, app) is var silent ? (silent.State, silent.Reason) : default);
+        Assert.StartsWith("Not asked since ", Row(bench, app).Seen);
+        Ps(bench, Both(app));
+        await Look("running", null);
+
+        bench.Service.Stop(app, "live");
+        Assert.Equal(("stopped", null, null), Row(bench, app) is var row ? (row.State, row.Reason, row.Seen) : default);
+    }
+
+    // Who started it again did so with Docker itself, and then nobody has stopped it.
+    [Fact]
+    public async Task Why_an_app_was_stopped_is_not_said_of_one_that_runs()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        Saved(bench, app);
+        bench.Service.Stop(app, "live", "Somebody stopped it.");
+        Ps(bench);
+        var sweep = Sweep(bench);
+        await sweep.Look();
+        Assert.Equal(("stopped", "Somebody stopped it."), Row(bench, app) is var row ? (row.State, row.Reason) : default);
+        Ps(bench, Both(app));
+        await sweep.Look();
+        Assert.Equal(("running", null), Row(bench, app) is var runs ? (runs.State, runs.Reason) : default);
+    }
+
+    // ---- which version runs after a deploy that was cut off
+
+    private const string CameUp = "AspireUI was restarted during the deployment, but the version came up and answers.";
+
+    /// <summary>A answered, and AspireUI was restarted while B was deployed.</summary>
+    private static async Task CutOff(Bench bench, ExternalApp app)
+    {
+        await bench.Deployed(app, 'a');
+        await Task.Delay(100);
+        var good = Row(bench, app);
+        bench.Store.SaveEnvironment(good with { Spec = good.Spec with { Revision = Revision('b') }, State = "deploying", CheckedAt = null, Good = new(good.Spec, good.CheckedAt!) });
+        bench.Service.Recover();
+    }
+
+    /// <summary>What runs when AspireUI looks, what the row says then, and which version a later start of AspireUI brings up.</summary>
+    [Theory]
+    [InlineData("b", true, "running", 'b', true, 'b')]
+    [InlineData("b", false, "failed", 'b', false, 'a')]   // never answered
+    [InlineData("a", true, "running", 'a', false, 'a')]
+    [InlineData("other version", true, "running", null, false, 'b')]
+    [InlineData("other app", true, "running", null, false, 'b')]
+    [InlineData("an id", true, "running", null, false, 'b')]   // docker says that when the tag is of another image by now
+    [InlineData("", true, "running", null, false, 'b')]
+    public async Task After_a_deploy_that_was_cut_off_the_row_says_what_runs(string runs, bool answers, string state, char? version, bool cameUp, char later)
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        await CutOff(bench, app);
+        Saved(bench, app, "preview");   // the same images, and nothing to do with it
+        bench.Answering = _ => answers;
+        var image = runs switch
+        {
+            "a" or "b" => Image(app, runs[0]), "other version" => Image(app, 'c'), "other app" => Image(app with { Id = ExternalAppStore.NewAppId() }, 'b'),
+            "an id" => "sha256:" + Revision('e'), _ => "",
+        };
+        Ps(bench, Both(app, image: image), Both(app, "preview", image: Image(app, runs == "b" ? 'a' : 'b')));
+        var clock = new Clock();
+        var before = bench.Runs.Count;
+        await Sweep(bench, clock).Look();
+        Assert.Single(bench.Lines.Skip(before));   // still one question for all of them
+
+        var row = Row(bench, app);
+        Assert.Equal((state, cameUp ? CameUp : ExternalAppService.Restarted, version is { } v ? Revision(v) : ""), (row.State, row.Reason, row.Revision));
+        Assert.Equal((cameUp, cameUp), (row.CheckedAt is not null, row.Good is null));
+        Assert.Equal((Revision('b'), Revision('a')), (row.Spec.Revision, Row(bench, app, "preview").Revision));
+
+        // AspireUI starts again, much later, and nothing runs any more.
+        bench.Answering = _ => true;
+        Ps(bench, Both(app, "preview"));
+        var restarted = Sweep(bench, clock);
+        await restarted.Look();
+        var ups = bench.Up.Count;
+        await restarted.StartAgain();
+        Assert.Contains(Image(app, later), Assert.Single(bench.Up.Skip(ups)));
+        row = Row(bench, app);
+        Assert.Equal(("running", Revision(later), Revision(later)), (row.State, row.Revision, row.Spec.Revision));
+        Assert.Equal(later == 'a', row.Reason is not null);   // that it went back
+    }
+
+    [Fact]
+    public async Task A_first_deploy_that_was_cut_off_and_came_up_is_good()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        Saved(bench, app, state: "deploying", checkedAt: null);
+        bench.Service.Recover();
+        Ps(bench, Both(app));
+        await Sweep(bench).Look();
+        var row = Row(bench, app);
+        Assert.Equal(("running", CameUp, Revision('a')), (row.State, row.Reason, row.Revision));
+        Assert.NotNull(row.CheckedAt);
+    }
+
+    // The new one failed, the one before was being started again, and then AspireUI ended: the containers may be of either.
+    [Fact]
+    public async Task A_way_back_that_was_cut_off_claims_no_version_it_does_not_see()
+    {
+        using var bench = new Bench();
+        var app = bench.App();
+        Saved(bench, app, state: "deploying");
+        bench.Service.Recover();
+        Ps(bench, Both(app, image: Image(app, 'b')));
+        await Sweep(bench).Look();
+        Assert.Equal(("running", ExternalAppService.Restarted, ""), Row(bench, app) is var row ? (row.State, row.Reason, row.Revision) : default);
+        Ps(bench, Both(app));
+        await Sweep(bench).Look();
+        Assert.Equal(("running", ExternalAppService.Restarted, Revision('a')), Row(bench, app) is var again ? (again.State, again.Reason, again.Revision) : default);
+    }
+
     // A stop that somebody asked for is nothing Docker says, and the one that waits for its app is not asked for it.
     [Fact]
     public async Task What_a_look_saw_is_not_written_while_something_is_done_with_the_environment()
@@ -267,7 +416,8 @@ public class ExternalAppSweepTests
         var during = new List<string>();
         void Look(string environment)
         {
-            bench.Service.Saw(Row(bench, app, environment), "unhealthy", "seen", "then");
+            var row = Row(bench, app, environment);
+            bench.Service.Saw(row, row with { State = "unhealthy", Seen = "seen" });
             during.Add($"{environment} {Row(bench, app, environment).State}");
         }
         bench.Before = (argv, _) => { if (argv.Contains("stop")) Look("live"); };
@@ -301,13 +451,13 @@ public class ExternalAppSweepTests
         var sweep = Sweep(bench);
         await sweep.Look();
         const string notRunning = "It does not run on the Docker host.";
-        Assert.Equal(("stopped", notRunning), Row(bench, app) is var row ? (row.State, row.Reason) : default);
+        Assert.Equal(("stopped", notRunning), Row(bench, app) is var row ? (row.State, row.Seen) : default);
         bench.Answers["ps "] = new(false, "no");
         await sweep.Look();
-        Assert.StartsWith("Not asked since ", Row(bench, app).Reason);
+        Assert.StartsWith("Not asked since ", Row(bench, app).Seen);
         Ps(bench);
         await sweep.Look();
-        Assert.Equal(("stopped", notRunning), Row(bench, app) is var again ? (again.State, again.Reason) : default);
+        Assert.Equal(("stopped", notRunning), Row(bench, app) is var again ? (again.State, again.Seen) : default);
     }
 
     // ---- the data limit
@@ -754,7 +904,7 @@ public class ExternalAppSweepTests
 
         Assert.Empty(bench.Up);
         Assert.Equal(("stopped", true, "then"), (before.State, before.Wanted, before.CheckedAt));
-        Assert.Equal((before.State, before.Reason, before.Wanted, before.CheckedAt), Row(bench, app) is var row ? (row.State, row.Reason, row.Wanted, row.CheckedAt) : default);
+        Assert.Equal((before.State, before.Seen, before.Wanted, before.CheckedAt), Row(bench, app) is var row ? (row.State, row.Seen, row.Wanted, row.CheckedAt) : default);
 
         Ps(bench);
         await Turn(61);
@@ -800,7 +950,7 @@ public class ExternalAppSweepTests
         bench.Store.SaveEnvironment(good with { Spec = good.Spec with { Revision = Revision('b') }, State = "deploying", CheckedAt = null, Good = new(good.Spec, good.CheckedAt!) });
         var service = bench.New();
         service.Recover();
-        Ps(bench, Both(app).Split('\n')[0]);   // the new version, that nobody has seen answer
+        Ps(bench, Both(app, image: Image(app, 'b')).Split('\n')[0]);   // the new version, that nobody has seen answer
         if (!works) bench.Answers["compose up"] = new(false, "no");
         var clock = new Clock();
         var sweep = new ExternalAppSweep(bench.Store, service, _ => Bench.Target, bench.Docker, _ => Task.FromResult(new ExternalProbeResult(true, null)), "axtest-probe-", clock, bench.Log.Enqueue);
@@ -878,7 +1028,7 @@ public class ExternalAppSweepTests
         var sweep = Sweep(bench);
         await sweep.Look();
         await sweep.StartAgain();
-        Assert.Equal(("unhealthy", reason, true), Row(bench, app) is var row ? (row.State, row.Reason, row.Wanted) : default);
+        Assert.Equal(("unhealthy", reason, true), Row(bench, app) is var row ? (row.State, row.Seen, row.Wanted) : default);
         Assert.Contains($"its app is {state}", Assert.Single(bench.Log));
         // Whoever ends it now has chosen that too.
         Ps(bench);
@@ -1253,6 +1403,35 @@ public class ExternalAppSweepTests
             Assert.Equal("stopped", Row(bench, app).State);
         });
 
+    [Fact, Trait("Category", "Docker")]
+    public Task Docker_says_which_version_runs_after_a_deploy_that_was_cut_off() =>
+        ExternalAppServiceTests.WithDocker("sleep 600", async (bench, app, project) =>
+        {
+            var folder = Directory.CreateDirectory(Path.Combine(bench.Root, "image-b")).FullName;
+            File.WriteAllText(Path.Combine(folder, "Dockerfile"), $"FROM {Image(app, 'a')}\nENV VERSION=b\n");
+            ExternalAppServiceTests.Docker("build", "-t", Image(app, 'b'), folder);   // with the labels of the first one
+            bench.Store.SaveBuild(new(app.Id, Revision('b'), "succeeded", "", Image(app, 'b'), null, "now", "now"));
+            var good = Row(bench, app);
+            var sweep = WithRealDocker(bench, []);
+            async Task<ExternalEnvironment> Seen()
+            {
+                var row = Row(bench, app);
+                bench.Store.SaveEnvironment(row with { Spec = good.Spec with { Revision = Revision('b') }, Revision = Revision('a'), State = "deploying",
+                    CheckedAt = null, Good = new(good.Spec, good.CheckedAt!) });
+                bench.Service.Recover();
+                await sweep.Look();
+                return Row(bench, app);
+            }
+
+            Assert.Equal(("running", Revision('a'), null), await Seen() is var a ? (a.State, a.Revision, a.CheckedAt) : default);
+            Assert.Equal("running", (await bench.Deployed(app, 'b')).State);
+            await Task.Delay(500);
+            Assert.Equal(("running", Revision('b'), CameUp, null), await Seen() is var b ? (b.State, b.Revision, b.Reason, b.Good) : default);
+            // The tag goes to another image: docker names the container's by its id then.
+            ExternalAppServiceTests.Docker("tag", Image(app, 'a'), Image(app, 'b'));
+            Assert.Equal(("running", "", null), await Seen() is var other ? (other.State, other.Revision, other.CheckedAt) : default);
+        });
+
     // Files come and go in /data all the time, many of them, so that some vanish while they are counted.
     private const string Churn = "while :; do for n in $(seq 2000); do : > /data/t$n; done; rm -f /data/t*; done";
 
@@ -1337,7 +1516,7 @@ public class ExternalAppSweepTests
             sweep = WithRealDocker(bench, []);
             await sweep.Look();
             await sweep.StartAgain();
-            Assert.Equal(("unhealthy", "app is paused on the Docker host."), Row(bench, app) is var paused ? (paused.State, paused.Reason) : default);
+            Assert.Equal(("unhealthy", "app is paused on the Docker host."), Row(bench, app) is var paused ? (paused.State, paused.Seen) : default);
             Assert.Equal("paused", Of("app", "{{.State.Status}}"));
             ExternalAppServiceTests.Docker("unpause", project + "-app-1");
         });
