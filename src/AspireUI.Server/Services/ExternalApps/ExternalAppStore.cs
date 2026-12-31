@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
@@ -403,8 +404,14 @@ public class ExternalAppStore
             Execute("DELETE FROM external_environments WHERE app_id=$a AND name=$n", ("$a", appId), ("$n", name));
             FreeSubnets(appId, name + "-");
             if (before is not null) Forget(References(before));
+            if (data) _emptied.AddOrUpdate((appId, name), 1, (_, times) => times + 1);
         }
     }
+
+    /// <summary>How often the data of an environment was removed since this server started: another number is another /data.</summary>
+    public int Emptied(string appId, string name) => _emptied.GetValueOrDefault((appId, name));
+
+    private readonly ConcurrentDictionary<(string App, string Name), int> _emptied = new();
 
     /// <summary>
     /// When an environment that is not there was removed on purpose; null when this server knows nothing of that: it may
