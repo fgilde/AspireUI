@@ -980,8 +980,11 @@ public class ExternalAppServiceTests
         var ordinary = new[] { "one", "two" }.Select(n => $"axtest-{app.Id[..12]}-ordinary-{n}").ToList();
         var file = Path.Combine(bench.Root, "ordinary.yml");
         File.WriteAllText(file, $"services:\n  web:\n    image: {HostCapabilities.ProbeImage}\n    command: [\"sleep\", \"600\"]\n    init: true\n");
+        // All of it is removed, whatever fails on the way: what stays comes back with Docker.
+        System.Collections.Concurrent.ConcurrentQueue<Exception> failed = [];
+        async Task Try(Func<Task> what) { try { await what(); } catch (Exception e) { failed.Enqueue(e); } }
         Task Each(IEnumerable<ExternalApp> of, Func<ExternalApp, CancellationToken, ValueTask> what) => Parallel.ForEachAsync(of, new ParallelOptions { MaxDegreeOfParallelism = 4 }, what);
-        try
+        await Try(async () =>
         {
             foreach (var other in apps) Docker("tag", image, bench.Store.GetBuild(other.Id, Revision('a'))!.Image!);
             await Each([app, .. apps], async (one, _) =>
@@ -1000,13 +1003,12 @@ public class ExternalAppServiceTests
                 .Where(l => l[0].StartsWith("axtest-") && l[0].EndsWith("er")).Select(l => l[1]).ToList();   // inner and outer
             Assert.Equal((80, 80), (subnets.Count, subnets.Distinct().Count()));
             Assert.All(subnets, s => Assert.True(ExternalAppNetworks.Default.Contains(System.Net.IPNetwork.Parse(s).BaseAddress), s));
-        }
-        finally
-        {
-            foreach (var other in ordinary) Docker("compose", "--project-name", other, "--file", file, "down", "--timeout", "1");
-            await Each(apps, async (one, _) => await Bench.Once(() => { bench.Service.Remove(one, null, data: true); return Task.FromResult(0); }));
-        }
-        Assert.Equal("", Docker("ps", "--all", "--quiet", "--filter", "name=axtest-" + apps[0].Id[..12]));
+        });
+        foreach (var other in ordinary) await Try(() => Task.FromResult(Docker("compose", "--project-name", other, "--file", file, "down", "--timeout", "1")));
+        await Each(apps, async (one, _) => await Try(() => Bench.Once(() => { bench.Service.Remove(one, null, data: true); return Task.FromResult(0); })));
+        foreach (var name in apps.Select(a => "axtest-" + a.Id[..12]).Concat(ordinary))
+            await Try(() => { Assert.Equal((name, ""), (name, Docker("ps", "--all", "--quiet", "--filter", "name=" + name) + Docker("network", "ls", "--quiet", "--filter", "name=" + name))); return Task.CompletedTask; });
+        if (!failed.IsEmpty) throw new AggregateException(failed);
     });
 
     // The kernel counts some things for each user, whatever the container: here the inotify instances.
@@ -1017,15 +1019,18 @@ public class ExternalAppServiceTests
         var other = bench.App("other", "");
         // Opens them until there are no more, says how many it got, and holds them when it is told to.
         const string open = "import ctypes,sys,time; c=ctypes.CDLL(None); n=0\nwhile c.inotify_init()>=0: n+=1\nprint(n,flush=True); time.sleep(int(sys.argv[1]))";
-        var folder = Directory.CreateDirectory(Path.Combine(bench.Root, "inotify")).FullName;
-        File.WriteAllText(Path.Combine(folder, "open.py"), open);
-        File.WriteAllText(Path.Combine(folder, "Dockerfile"), $"FROM {HostCapabilities.ProbeImage}\nRUN apk add --no-cache python3\nCOPY --chmod=644 open.py /open.py\nCMD [\"sleep\", \"600\"]\n");
+        var script = Path.Combine(bench.Root, "open.py");
+        File.WriteAllText(script, open);
+        // Not with a build: that would leave Python in Docker's build cache, where nothing has a name to remove it by.
+        var python = $"axtest-{app.Id[..12]}-python";
         try
         {
+            Docker("run", "--name", python, "--label", "aspireui.external.test=1", HostCapabilities.ProbeImage, "apk", "add", "--no-cache", "python3");
+            Docker("cp", script, python + ":/open.py");
             foreach (var one in new[] { app, other })
             {
                 var image = $"axtest-{one.Id[..12]}:{Revision('b')}";
-                Docker("build", "--label", $"aspireui.external={one.Id}", "--label", "aspireui.external.test=1", "-t", image, folder);
+                Docker("commit", "--change", $"LABEL aspireui.external={one.Id}", "--change", "CMD [\"sleep\", \"600\"]", python, image);
                 bench.Store.SaveBuild(new(one.Id, Revision('b'), "succeeded", "", image, null, "now", "now"));
             }
             foreach (var (one, environment) in new[] { (app, "live"), (app, "preview"), (other, "live") })
@@ -1040,7 +1045,11 @@ public class ExternalAppServiceTests
             Assert.Equal("0", In(project.Replace("-live", "-preview") + "-app-1", "python3 /open.py 0"));   // the same user: they are used up
             Assert.NotEqual("0", In($"axtest-{other.Id[..12]}-live-app-1", "python3 /open.py 0"));
         }
-        finally { await Bench.Once(() => { bench.Service.Remove(other, null, data: true); return Task.FromResult(0); }); }
+        finally
+        {
+            try { await Bench.Once(() => { bench.Service.Remove(other, null, data: true); return Task.FromResult(0); }); }
+            finally { Docker("rm", "--force", python); }
+        }
     });
 
     [Fact, Trait("Category", "Docker")]
