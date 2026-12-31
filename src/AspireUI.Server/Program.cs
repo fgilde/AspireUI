@@ -20,13 +20,15 @@ builder.Services.AddSingleton(_ => new DeploymentStore(dbPath));
 builder.Services.AddSingleton(_ => new SettingsStore(dbPath));
 builder.Services.AddSingleton(_ => new CatalogService());
 // Apps of other applications. One store per process: its lock holds per instance.
-builder.Services.AddSingleton(_ => new ExternalAppStore(dbPath, new SecretStore(dbPath, dataDir)));
+var externalAppNetworks = ExternalAppNetworks.Range(Environment.GetEnvironmentVariable(ExternalAppNetworks.Setting));
+builder.Services.AddSingleton(_ => new ExternalAppStore(dbPath, new SecretStore(dbPath, dataDir), externalAppNetworks));
 builder.Services.AddSingleton(_ => new TargetService(new TargetStore(dbPath), new SecretStore(dbPath, dataDir),
     Environment.GetEnvironmentVariable("WORKSPACE_DIR") ?? Path.Combine(dataDir, "workspace")));
 var externalAppRuntime = Environment.GetEnvironmentVariable("ASPIREUI_EXTERNAL_APPS_RUNTIME")?.Trim() is { Length: > 0 } named ? named : null;
 builder.Services.AddHttpForwarder();
 builder.Logging.QuietAddresses();
-builder.Services.AddSingleton(sp => new ExternalAppProbe(sp.GetRequiredService<TargetService>(), runtime: externalAppRuntime));
+builder.Services.AddSingleton(sp => new ExternalAppProbe(sp.GetRequiredService<TargetService>(), runtime: externalAppRuntime,
+    misconfigured: externalAppNetworks is null ? ExternalAppNetworks.Misconfigured : null));
 builder.Services.AddSingleton(sp => new ExternalAppBuilder(sp.GetRequiredService<ExternalAppStore>(), sp.GetRequiredService<TargetService>(),
     Path.Combine(Environment.GetEnvironmentVariable("WORKSPACE_DIR") ?? Path.Combine(dataDir, "workspace"), "_external")));
 builder.Services.AddSingleton(sp =>

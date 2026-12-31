@@ -272,6 +272,7 @@ containers on the host; see the security note in `docker-compose.yml`.
 | `ASPIREUI_EXTERNAL_APPS_TOKEN` | *(unset)*     | Token (32 characters or more) another application runs its own apps with ([external apps](docs/seeding.md#external-apps)) |
 | `ASPIREUI_EXTERNAL_APPS_PRIVATE_ORIGINS` | *(unset)* | Private addresses the apps of that token may call, e.g. `http://192.168.1.5:8080`, `;`-separated |
 | `ASPIREUI_EXTERNAL_APPS_RUNTIME` | *(unset)* | Container runtime for those apps, e.g. `runsc` (gVisor); the Docker host has to know it |
+| `ASPIREUI_EXTERNAL_APPS_NETWORKS` | `198.18.0.0/15` | Private range the networks of those apps get their addresses from ([when to change it](docs/external-apps.md#the-addresses-of-the-networks)) |
 | `ASPIREUI_APP_SOURCES` | *(unset)*             | Store sources: `name=url`, `;`-separated |
 | `ASPIREUI_SEED_APPS` | *(unset)*               | Apps from the catalog: `id[=name]`, `,`/`;`-separated |
 | `ASPIREUI_SEED_DIR` / `ASPIREUI_SEED_GIT` | *(unset)* | Directories / repositories to import as stacks |

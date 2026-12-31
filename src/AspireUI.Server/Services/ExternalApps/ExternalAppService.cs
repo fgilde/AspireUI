@@ -204,7 +204,7 @@ public partial class ExternalAppService
         if (!stop.IsCancellationRequested) _store.SetState(app.Id, back.Name, "failed", problem, back.CheckedAt);
     }
 
-    // The containers as the row says, which gets another port when its own is taken. A sentence for the caller, or null.
+    // The containers as the row says, which gets another port or other addresses when its own are taken. A sentence for the caller, or null.
     private string? Up(DeployTarget target, ExternalApp app, ref ExternalEnvironment row, CancellationToken stop, ExternalStart how = ExternalStart.Anew)
     {
         const string failed = "It could not be started on the Docker host.";
@@ -216,19 +216,29 @@ public partial class ExternalAppService
         if (ExternalAppGateway.Reach(row.Spec.Hosts, token.PrivateOrigins) is not { } reach)
             return "One of its hosts is no private origin of the token any more. Deploy it again without it.";
         var taken = new HashSet<int>();
+        var (networks, others) = (row.Name + "-", new List<IPNetwork>());
         for (var tries = 1; ; tries++)
         {
+            if (_store.Subnets(app.Id, [networks + "inner", networks + "outer"], others, out var moved) is not { } subnets) return ExternalAppNetworks.NoAddresses;
             try
             {
                 WriteFile(app, row, new(_store.GetBuild(app.Id, row.Spec.Revision)?.Image ?? "none", row.Spec with { Env = values }, token.Limits, row.HostPort,
-                    ExternalAppGateway.Config(row.Spec.Port, null, key, reach.Names, reach.Private), _runtime, token.PrivateOrigins, app.Id));
+                    ExternalAppGateway.Config(row.Spec.Port, null, key, reach.Names, reach.Private), _runtime, token.PrivateOrigins, app.Id,
+                    Inner: subnets[0], Outer: subnets[1]));
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
             {
                 _log($"external apps: {project}: its compose file could not be written: {e.Message}");
+                if (moved) _store.FreeSubnets(app.Id, networks);
                 return failed;
             }
             var made = tries == 1 ? Volume(target, app, project, stop) : new(true, "");
+            // Networks that are there have the addresses of before, and docker does not change them. The data stays.
+            if (moved)
+            {
+                if (made.Ok) made = TakeDown(target, project);
+                if (!made.Ok) _store.FreeSubnets(app.Id, networks);   // so that the next start takes them down
+            }
             // Always anew: compose does not see that only the content of a config changed, and the gateway would go on
             // with the hosts of before. Unless what runs is to go on: then only what is missing is made or started, or
             // what has another port now.
@@ -239,6 +249,13 @@ public partial class ExternalAppService
             _log($"external apps: {project} was not started: {Without(values.Values.Append(key), made.Log)}");
             if (stop.IsCancellationRequested) return failed;
             if (ImageIsGone(target, app, row.Spec.Revision, stop)) return NoImage;
+            if (ExternalAppNetworks.IsRefusal(made.Log))
+            {
+                if (tries == MostTries) return ExternalAppNetworks.NoAddresses;
+                others = [.. ExternalAppNetworks.InUse(argv => Run(target, ExternalAppBuilder.CleanTime, stop, argv)), .. others, .. subnets.Select(n => IPNetwork.Parse(n))];
+                _store.FreeSubnets(app.Id, networks);
+                continue;
+            }
             // Something else on that host has it, which began while the app was stopped.
             if (tries == MostTries || !PortIsTaken(made.Log)) return failed;
             taken.Add(row.HostPort);

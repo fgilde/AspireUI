@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
@@ -20,12 +21,15 @@ public class ExternalAppStore
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly string _connString;
     private readonly SecretStore _secrets;
+    private readonly IPNetwork _networks;
     private readonly Lock _writes = new();
 
+    /// <param name="networks">The range the networks of all apps get their addresses from.</param>
     public ExternalAppStore(string dbPath, SecretStore secrets, IPNetwork? networks = null)
     {
         _connString = $"Data Source={dbPath}";
         _secrets = secrets;
+        _networks = networks ?? ExternalAppNetworks.Default;
         Execute("""
             CREATE TABLE IF NOT EXISTS external_tokens (id TEXT PRIMARY KEY, name TEXT NOT NULL, prefix TEXT NOT NULL,
                 hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, last_used TEXT, limits TEXT NOT NULL,
@@ -39,6 +43,7 @@ public class ExternalAppStore
                 wanted INTEGER NOT NULL, checked_at TEXT, good TEXT, over_mb INTEGER, note TEXT, PRIMARY KEY (app_id, name));
             CREATE TABLE IF NOT EXISTS external_removed (app_id TEXT NOT NULL, name TEXT NOT NULL, external_id TEXT NOT NULL,
                 removed_at TEXT NOT NULL, over_mb INTEGER, PRIMARY KEY (app_id, name));
+            CREATE TABLE IF NOT EXISTS external_networks (slice INTEGER PRIMARY KEY, app_id TEXT NOT NULL, name TEXT NOT NULL, UNIQUE (app_id, name));
             CREATE INDEX IF NOT EXISTS external_builds_listed ON external_builds (app_id, created_at, revision, state, image, error, finished_at);
             """);   // the index has all of a list, which would read past every log without it
         // Tables made by an earlier build have no such column yet.
@@ -265,6 +270,7 @@ public class ExternalAppStore
                 DELETE FROM secrets WHERE 'sec:' || id IN (SELECT value FROM json_each($r));
                 DELETE FROM external_environments WHERE app_id=$i;
                 DELETE FROM external_builds WHERE app_id=$i;
+                DELETE FROM external_networks WHERE app_id=$i;
                 DELETE FROM external_apps WHERE id=$i;
                 """, [("$i", id), ("$n", Now()), ("$r", ToJson(references))], cmd =>
             {
@@ -385,6 +391,7 @@ public class ExternalAppStore
                 SELECT id, $n, external_id, $t, $o, $z FROM external_apps WHERE id=$a
                 """, ("$a", appId), ("$n", name), ("$t", Now()), ("$o", data ? null : before?.OverMb), ("$z", before?.Uncounted == true ? 1 : 0));
             Execute("DELETE FROM external_environments WHERE app_id=$a AND name=$n", ("$a", appId), ("$n", name));
+            FreeSubnets(appId, name + "-");
             if (before is not null) Forget(References(before));
         }
     }
@@ -402,9 +409,54 @@ public class ExternalAppStore
 
     public int Uid(string appId) => 10001;
 
-    public IReadOnlyList<string>? Subnets(string appId, IReadOnlyList<string> names, IReadOnlyCollection<IPNetwork> avoid, out bool made) { made = false; return []; }
+    /// <summary>
+    /// The addresses of the networks of an app: those it has, and the lowest free ones for the others. Null, and nothing is
+    /// written, when there are not enough. One range for all Docker hosts, so that nobody has to know which host a network is on.
+    /// </summary>
+    /// <param name="names">"live-inner", "live-outer", the same for "preview", and "build".</param>
+    /// <param name="avoid">What is in use on the Docker host by others; it counts for new ones only.</param>
+    /// <param name="made">Whether one of them is new: a network that is there already has other addresses then.</param>
+    public IReadOnlyList<string>? Subnets(string appId, IReadOnlyList<string> names, IReadOnlyCollection<IPNetwork> avoid, out bool made)
+    {
+        made = false;
+        // A slice is the number of its first address by eight, so that another range does not change what a row means.
+        var first = BinaryPrimitives.ReadUInt32BigEndian(_networks.BaseAddress.GetAddressBytes()) / ExternalAppNetworks.SliceSize;
+        var end = first + (1L << (ExternalAppNetworks.SlicePrefix - _networks.PrefixLength));
+        static IPNetwork Network(long slice)
+        {
+            var address = new byte[4];
+            BinaryPrimitives.WriteUInt32BigEndian(address, (uint)(slice * ExternalAppNetworks.SliceSize));
+            return new(new IPAddress(address), ExternalAppNetworks.SlicePrefix);
+        }
+        lock (_writes)
+        {
+            var rows = Query("SELECT slice, app_id, name FROM external_networks", r => (Slice: r.GetInt64(0), App: r.GetString(1), Name: r.GetString(2)));
+            var taken = rows.Select(r => r.Slice).ToHashSet();
+            var result = new List<long>();
+            var added = new List<(long Slice, string Name)>();
+            foreach (var name in names)
+            {
+                var there = rows.Where(r => r.App == appId && r.Name == name && r.Slice >= first && r.Slice < end).Select(r => (long?)r.Slice).FirstOrDefault();
+                if (there is null)
+                {
+                    for (var slice = first; slice < end && there is null; slice++)
+                        if (!taken.Contains(slice) && !avoid.Any(a => ExternalAppNetworks.Overlap(a, Network(slice)))) there = slice;
+                    if (there is null) return null;
+                    taken.Add(there.Value);
+                    added.Add((there.Value, name));
+                }
+                result.Add(there.Value);
+            }
+            foreach (var (slice, name) in added)
+                Execute("INSERT OR REPLACE INTO external_networks (slice,app_id,name) VALUES ($s,$a,$n)", ("$s", slice), ("$a", appId), ("$n", name));
+            made = added.Count > 0;
+            return [.. result.Select(s => Network(s).ToString())];
+        }
+    }
 
-    public void FreeSubnets(string appId, string prefix) { }
+    /// <summary>Gives back the addresses of the networks of an app whose names begin like this.</summary>
+    public void FreeSubnets(string appId, string prefix) =>
+        Execute("DELETE FROM external_networks WHERE app_id=$a AND substr(name,1,length($p))=$p", ("$a", appId), ("$p", prefix));
 
     // ---- secrets
 

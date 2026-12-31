@@ -15,6 +15,7 @@ public record ExternalProbeResult(bool Ok, string? Reason, string? Detail = null
 /// an engine that does not know an option of a network ignores it, and the app would run with a way to
 /// the host. Whatever cannot be shown to work is a no.
 /// </summary>
+/// <param name="misconfigured">What is wrong with the settings of this server. Then no host can.</param>
 public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> docker, string namePrefix = ExternalAppProbe.NamePrefix,
     TimeProvider? time = null, Action<string>? log = null, string? runtime = null, string? misconfigured = null)
 {
@@ -33,8 +34,8 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
     private readonly Action<string> _log = log ?? Console.Error.WriteLine;
     private readonly Dictionary<string, (string? Changed, DateTimeOffset Asked, Task<ExternalProbeResult> Result)> _results = new();
 
-    public ExternalAppProbe(TargetService targets, string namePrefix = NamePrefix, string? runtime = null)
-        : this((target, timeoutMs, argv) => targets.Runner(target).RunArgv(timeoutMs, argv), namePrefix, runtime: runtime) { }
+    public ExternalAppProbe(TargetService targets, string namePrefix = NamePrefix, string? runtime = null, string? misconfigured = null)
+        : this((target, timeoutMs, argv) => targets.Runner(target).RunArgv(timeoutMs, argv), namePrefix, runtime: runtime, misconfigured: misconfigured) { }
 
     /// <summary>
     /// What a target answers. It is asked in the background, once however many wait for it, and the answer
@@ -64,6 +65,7 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
 
     private ExternalProbeResult Probe(DeployTarget target)
     {
+        if (misconfigured is not null) return Wrong(misconfigured);
         if (!TargetKind.IsCompose(target.Kind))
             return Wrong("External apps need a Docker host, and the target of this token is none.",
                 $"\"{target.Name}\" is of the kind {target.Kind}. Choose one of the kind local, SSH or Docker over TCP.");

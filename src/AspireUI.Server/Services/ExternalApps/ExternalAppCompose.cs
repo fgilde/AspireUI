@@ -8,7 +8,8 @@ namespace AspireUI.Server.Services.ExternalApps;
 /// <summary>
 /// What the file is made of. <c>Deploy</c> as the caller sent it, with values and not references;
 /// <c>Gateway</c> is the configuration of the gateway, <c>PrivateOrigins</c> are those of the token,
-/// <c>AppId</c> is our id of the app, by which its containers and networks are found again.
+/// <c>AppId</c> is our id of the app, by which its containers and networks are found again. <c>User</c>, <c>Inner</c> and
+/// <c>Outer</c> are its user and the addresses of its two networks from the records; without them nothing is written.
 /// </summary>
 public record ExternalComposeInput(string Image, ExternalDeploy Deploy, ExternalAppLimits Limits, int HostPort,
     string Gateway = ExternalAppCompose.ClosedGateway, string? Runtime = null, IReadOnlyList<string>? PrivateOrigins = null, string AppId = "",
@@ -51,6 +52,7 @@ public static class ExternalAppCompose
         // Down and not to the nearest, and never to zero, which is "no limit" for docker.
         var cpus = Math.Floor(Math.Min(deploy.Cpus ?? limits.Cpus, limits.Cpus) * 1000) / 1000;
         var memory = Math.Min(deploy.MemoryMb ?? limits.MemoryMb, limits.MemoryMb);
+        Require(ExternalAppNetworks.IsSlice(input.Inner) && ExternalAppNetworks.IsSlice(input.Outer) && input.Inner != input.Outer, "addresses of the networks");
         Require(cpus >= LeastCpus && memory >= LeastMemoryMb && limits.Pids > 0, "limits");
         Require(deploy.Port is > 0 and <= 65535 && input.HostPort is > 0 and <= 65535, "port");
         Require(deploy.Env.Keys.All(IsVariable), "names of the environment");
@@ -104,8 +106,8 @@ public static class ExternalAppCompose
                 logging: { driver: json-file, options: { max-size: "1m", max-file: "2" } }
                 restart: unless-stopped
             networks:
-              inner: { internal: true, enable_ipv6: false, driver_opts: { com.docker.network.bridge.gateway_mode_ipv4: isolated }, labels: { {{ExternalAppBuilder.Label}}: {{Text(input.AppId)}} } }
-              outer: { labels: { {{ExternalAppBuilder.Label}}: {{Text(input.AppId)}} } }
+              inner: { internal: true, enable_ipv6: false, driver_opts: { com.docker.network.bridge.gateway_mode_ipv4: isolated }, ipam: { config: [{ subnet: {{Text(input.Inner)}} }] }, labels: { {{ExternalAppBuilder.Label}}: {{Text(input.AppId)}} } }
+              outer: { ipam: { config: [{ subnet: {{Text(input.Outer)}} }] }, labels: { {{ExternalAppBuilder.Label}}: {{Text(input.AppId)}} } }
             volumes: { data: {} }
             configs: { gateway: { content: {{Text(input.Gateway)}} } }
 

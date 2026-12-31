@@ -38,6 +38,23 @@ Without a yes nothing is built or started on that host. What it needs:
 
 The host has to be this machine, one over SSH or one over TCP. Kubernetes and cloud targets cannot run external apps.
 
+## The addresses of the networks
+
+Docker gives away only about thirty networks by itself, and everything on the host shares them. So external apps take none of those. Each of their networks
+gets eight addresses out of `198.18.0.0/15`: two networks for each environment, and one for a build while it runs. That is enough for more than
+8,000 environments. AspireUI keeps count over all Docker hosts, and what a removed environment had is free again.
+
+The range is meant for tests of network devices, so hardly any network uses it. Give external apps another one when
+
+- something in your network has addresses in it, which some VPN and proxy tools hand out on the Docker host, or
+- the reason of a failed deploy or build says `The Docker host has no free network addresses for this app.`
+
+Set `ASPIREUI_EXTERNAL_APPS_NETWORKS=10.200.0.0/16` for AspireUI, for example, and restart it. The range has to be private: inside `10.0.0.0/8`,
+`100.64.0.0/10`, `172.16.0.0/12`, `192.168.0.0/16` or `198.18.0.0/15`, and at least a `/27`, which is enough for one environment only. Choose one that
+nothing on the Docker hosts talks to: an address in it that a private origin or the Docker host itself needs would not be reached any more. With a range
+that cannot be used no Docker host qualifies, and **Check** says why. An app that runs keeps its addresses until its next deploy or start, which takes it
+down for a moment longer than usual. When a range in use on the host overlaps, AspireUI leaves that part out by itself.
+
 ## Tokens
 
 **New token** asks for a name (the application it is for), the Docker host its apps run on, the limits and the private origins.

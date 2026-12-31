@@ -45,6 +45,7 @@ public class ExternalAppBuilder
     private const int MaxUnfinished = 3;
     private const int GoodToKeep = 3;
     private const int FailedToKeep = 10;
+    private const string BuildNetwork = "build";   // in the records of the addresses
     private const int UnreadToEnd = 3;   // questions for space in a row without an answer
     private static readonly TimeSpan CommandTime = TimeSpan.FromMinutes(10);   // the first one pulls an image
     internal static readonly TimeSpan CleanTime = TimeSpan.FromSeconds(30);   // somebody waits for a removal
@@ -326,7 +327,8 @@ public class ExternalAppBuilder
         string NotStarted(string what, DeployResult result)
         {
             _log($"external apps: build {names.Base}: {what}: {result.Log}");
-            return stop.IsCancellationRequested ? Stopped : "The builder could not be started on the Docker host.";
+            return stop.IsCancellationRequested ? Stopped
+                : what == ExternalAppNetworks.NoAddresses ? what : "The builder could not be started on the Docker host.";
         }
 
         // Without the settings of whoever runs this server: they hold the sign-ins to registries, and a FROM of a
@@ -462,8 +464,17 @@ public class ExternalAppBuilder
     {
         proxy = "";
         var label = $"{Label}={appId}";
-        var network = Run(target, stop, "network", "create", "--internal", "--ipv6=false", "--opt", ExternalAppProbe.IsolatedNetwork, "--label", label, names.Network);
-        if (!network.Ok) return ("network", network);
+        var others = new List<IPNetwork>();
+        for (var tries = 1; ; tries++)
+        {
+            if (_store.Subnets(appId, [BuildNetwork], others, out _) is not [var subnet]) return (ExternalAppNetworks.NoAddresses, new(false, "the range is used up"));
+            var network = Run(target, stop, "network", "create", "--internal", "--ipv6=false", "--opt", ExternalAppProbe.IsolatedNetwork, "--subnet", subnet, "--label", label, names.Network);
+            if (network.Ok) break;
+            if (!ExternalAppNetworks.IsRefusal(network.Log)) return ("network", network);
+            if (tries == 4) return (ExternalAppNetworks.NoAddresses, network);
+            others = [.. ExternalAppNetworks.InUse(argv => Run(target, CleanTime, stop, argv)), .. others, IPNetwork.Parse(subnet)];
+            _store.FreeSubnets(appId, BuildNetwork);
+        }
 
         // In three steps: docker takes no network of our own together with "bridge" in one command.
         var squid = Run(target, stop, "create", "--name", names.Proxy, "--label", label, "--network", names.Network,
@@ -494,11 +505,14 @@ public class ExternalAppBuilder
         return ("start", ready with { Log = Run(target, stop, "logs", "--tail", "20", names.Builder).Log + Run(target, stop, "logs", "--tail", "20", names.Proxy).Log });
     }
 
-    // Nothing of a builder stands around between two builds but its cache. Stopped containers would keep a
-    // network each, and docker has addresses for some thirty.
-    private bool StopBuilder(DeployTarget target, Names names) =>
-        Clean(target, names, "rm", "--force", "--volumes", names.Builder, names.Proxy)
-        & Clean(target, names, "network", "rm", "--force", names.Network);
+    // Nothing of a builder stands around between two builds but its cache. Its network goes back with the addresses.
+    private bool StopBuilder(DeployTarget target, Names names)
+    {
+        var containers = Clean(target, names, "rm", "--force", "--volumes", names.Builder, names.Proxy);
+        var network = Clean(target, names, "network", "rm", "--force", names.Network);
+        if (network) _store.FreeSubnets(names.App, BuildNetwork);
+        return containers && network;
+    }
 
     private bool Clean(DeployTarget target, Names names, params string[] argv)
     {
