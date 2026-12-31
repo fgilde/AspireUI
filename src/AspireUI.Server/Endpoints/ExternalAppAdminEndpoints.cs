@@ -55,7 +55,7 @@ public static class ExternalAppAdminEndpoints
         {
             if (await ExternalAppEndpoints.ReadBody<NewToken>(ctx, ExternalAppEndpoints.Strict) is not { } body)
                 return Invalid($"The body has to be a JSON object with name, limits, privateOrigins and targetId and nothing else. The limits are {LimitsAre}, each a number.");
-            if (!ExternalAppEndpoints.IsText(body.Name)) return Invalid("The name has to be a text of 1 to 200 characters without control characters.");
+            if (!ExternalAppEndpoints.IsText(body.Name)) return Invalid("The name has to be a text of 1 to 200 characters without control or invisible characters.");
             var (limits, origins) = (With(new(), body.Limits), Origins(body.PrivateOrigins) ?? []);
             if ((ExternalAppStore.Problem(limits) ?? ExternalAppGateway.Problem(origins)) is { } problem) return Invalid(problem);
             if (targets.Find(body.TargetId) is null) return Invalid("There is no such Docker host.");

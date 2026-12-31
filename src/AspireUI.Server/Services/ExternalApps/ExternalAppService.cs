@@ -118,6 +118,7 @@ public partial class ExternalAppService
         var work = Begin(app, environment, canBeEnded: true);
         try
         {
+            _store.RequireValid(token);
             var before = _store.GetEnvironment(app.Id, environment);
             // Its data is still there, also when the environment was removed without it.
             var removed = before is null ? _store.Removed(app.Id, environment) : null;

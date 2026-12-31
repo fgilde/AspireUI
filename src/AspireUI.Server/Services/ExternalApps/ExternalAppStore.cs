@@ -177,6 +177,13 @@ public class ExternalAppStore
     public ExternalToken? FindToken(string id) =>
         Query($"SELECT {TokenColumns} FROM external_tokens WHERE id=$i", ReadToken, ("$i", id)).FirstOrDefault();
 
+    /// <summary>For what took a while since the token was read: it may have been revoked meanwhile.</summary>
+    public void RequireValid(ExternalToken token)
+    {
+        if (FindToken(token.Id) is not { RevokedAt: null })
+            throw new ExternalAppRefused(StatusCodes.Status401Unauthorized, "external.unauthorized", "This token has been revoked.");
+    }
+
     /// <summary>Changes name, limits, private origins and target; the secret stays.</summary>
     public bool SaveToken(ExternalToken token)
     {

@@ -105,7 +105,7 @@ The application sends the token in the header `X-AspireUI-Token`:
 | `GET /api/external/info` | The limits of the token, and `ready` with the `reason` when this host cannot run external apps |
 | `GET /api/external/apps` | Its apps, with their environments and the state of their builds |
 | `GET /api/external/apps/{externalId}` | One of them |
-| `PUT /api/external/apps/{externalId}` | Creates or replaces an app: `{ "name", "owner", "labels", "keep" }`, where `keep` lists the revisions whose image stays |
+| `PUT /api/external/apps/{externalId}` | Creates or replaces an app: `{ "name", "owner", "labels", "keep" }`, where `keep` lists up to 10 revisions whose image stays |
 | `DELETE /api/external/apps/{externalId}` | Removes it with its environments, their data, its images and its build cache; `204` also when it is gone already, `503` when the Docker host did not remove everything: the app is kept, delete it again later; `409` while it is being removed already. An app whose Docker host is not in AspireUI any more also answers `503` and goes on counting toward `maxApps`: only an administrator can remove it, and then only its records go. AspireUI refuses to remove a Docker host that still has external apps on it |
 | `POST /api/external/apps/{externalId}/builds/{revision}` | Builds the ZIP archive in the body (`application/zip`); `202` with the build |
 | `GET /api/external/apps/{externalId}/builds/{revision}` | State, error and log of a build; `?tail=100` for the last lines of the log only |
@@ -116,7 +116,8 @@ The application sends the token in the header `X-AspireUI-Token`:
 | `DELETE …/environments/{environment}?data=false` | Removes it. Its `/data` stays unless `data=true`; `204` also when it is gone already, `503` when the Docker host did not remove everything, `409` while the whole app is being removed |
 
 `externalId` is the application's own id: up to 64 lower-case letters, digits and hyphens. `name` and
-`owner` are required, and what a `PUT` leaves out is empty afterwards. Errors are `{ "code", "message" }`:
+`owner` are required, and what a `PUT` leaves out is empty afterwards. Names, owners and labels are texts of up to 200 characters without
+control characters and without invisible ones, such as marks for the direction of writing or the joiners in some emoji. Errors are `{ "code", "message" }`:
 `external.unauthorized` (401), `external.not_found` (404), `external.limit` (409), `external.data_limit` (409,
 [the app keeps too much](#the-data-limit)), `external.invalid` (422) and `external.not_ready` (503), on the proxy route also
 `external.stopped` (409) and `external.no_answer` (502).
@@ -131,7 +132,7 @@ A `revision` is 64 hexadecimal digits in lower case, usually the SHA-256 of the 
 `Dockerfile` in its root, and that is all of it AspireUI builds: a compose file, an AppHost or a script in it
 is only a file for the `Dockerfile` to use. A revision is built once. Sent again it answers with the build
 that is there, and a failed one is built anew. A build is `queued`, `running`, `succeeded` or `failed`. One
-runs at a time on the whole install, the others wait in order. A restart of AspireUI fails the running and
+runs at a time on the whole install. The others wait, and the tokens take turns, each with its builds in order. A restart of AspireUI fails the running and
 the waiting ones, and they have to be sent again.
 
 When somebody has removed the image from the Docker host, the next deploy or start finds out: it ends with the reason

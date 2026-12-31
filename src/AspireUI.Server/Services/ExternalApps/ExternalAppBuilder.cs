@@ -14,7 +14,7 @@ public delegate DeployResult ExternalDocker(DeployTarget target, IReadOnlyDictio
 /// <summary>
 /// Builds the image of an uploaded project. Nothing of the project runs on this server: its Dockerfile is
 /// built by BuildKit in a container without root rights on the host, in an isolated network whose only way
-/// out is a proxy that knows the internet and no private address. One build at a time, in order.
+/// out is a proxy that knows the internet and no private address. One build at a time; the tokens take turns.
 /// </summary>
 public class ExternalAppBuilder
 {
@@ -120,6 +120,8 @@ public class ExternalAppBuilder
     private readonly Action<string> _log;
     private readonly Lock _gate = new();
     private readonly List<Job> _jobs = [];
+    private readonly Dictionary<string, long> _turns = [];   // of a token: when it was last built for, by the count of builds
+    private long _turn;
     private readonly Dictionary<string, int> _uploads = [];
     private Task _queue = Task.CompletedTask;
 
@@ -209,13 +211,15 @@ public class ExternalAppBuilder
     {
         lock (_gate)
         {
+            try { _store.RequireValid(token); }
+            catch (ExternalAppRefused) { Discard(directory); throw; }
             if (_store.GetBuild(app.Id, revision) is { State: not "failed" } there) { Discard(directory); return there; }
             if (Unfinished(app.Id) >= MaxUnfinished) { Discard(directory); throw Full(); }
             var build = new ExternalBuild(app.Id, revision, "queued", "", null, null, Now(), null);
             if (!_store.SaveBuild(build)) { Discard(directory); return null; }
             var job = new Job(app, token, directory, build);
             _jobs.Add(job);
-            Next(() => Work(job));
+            Next(() => { if (NextJob() is { } next) Work(next); });
             return build;
         }
     }
@@ -270,15 +274,23 @@ public class ExternalAppBuilder
             catch (Exception e) { _log($"external apps: {e.Message}"); }
         }, CancellationToken.None, TaskContinuationOptions.LongRunning, TaskScheduler.Default);
 
+    // The tokens take turns: the first build of the one that waits longest since its last. Null when what waited was removed.
+    private Job? NextJob()
+    {
+        lock (_gate)
+        {
+            var next = _jobs.Where(j => !j.Started).MinBy(j => _turns.GetValueOrDefault(j.Token.Id));   // the first of those that are equal
+            if (next is null) return null;
+            next.Started = true;
+            _turns[next.Token.Id] = ++_turn;
+            return next;
+        }
+    }
+
     private void Work(Job job)
     {
         try
         {
-            lock (_gate)
-            {
-                job.Started = !job.Stop.IsCancellationRequested;
-            }
-            if (!job.Started) return;   // Remove has said so already, and the revision may wait again behind this one
             job.Build = job.Build with { State = "running" };
             if (!_store.SaveBuild(job.Build)) return;
 

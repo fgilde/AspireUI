@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -23,7 +25,7 @@ public static class ExternalAppEndpoints
     private const int MaxText = 200;
     private const int MostAtOnce = 8;
     private const int MaxLabels = 32;
-    private const int MaxKeep = 100;
+    private const int MaxKeep = 10;   // each with an image of its own on the Docker host
 
     private const string ProxyPath = "external.proxy-path";
 
@@ -216,6 +218,7 @@ public static class ExternalAppEndpoints
         async Task Ready(HttpContext ctx)
         {
             if (await Host(ctx) is { Ok: false } host) throw new ExternalAppRefused(StatusCodes.Status503ServiceUnavailable, "external.not_ready", host.Reason!);
+            store.RequireValid(Token(ctx));   // the question can take minutes
         }
 
         IResult Now(ExternalApp found, string environment, int status) =>
@@ -324,17 +327,19 @@ public static class ExternalAppEndpoints
     {
         if (!ExternalAppStore.IsExternalId(externalId)) return "The id of an app has 1 to 64 lower-case letters, digits and hyphens.";
         if (app is null) return $"The body has to be a JSON object with name, owner, labels and keep, of {MaxBodyBytes / 1024} KB at most.";
-        if (!IsText(app.Name)) return $"The name has to be a text of 1 to {MaxText} characters without control characters.";
-        if (!IsText(app.Owner)) return $"The owner has to be a text of 1 to {MaxText} characters without control characters.";
+        if (!IsText(app.Name)) return $"The name has to be a text of 1 to {MaxText} characters without control or invisible characters.";
+        if (!IsText(app.Owner)) return $"The owner has to be a text of 1 to {MaxText} characters without control or invisible characters.";
         if (app.Labels is { } labels && (labels.Count > MaxLabels || !labels.All(l => IsText(l.Key) && (l.Value == "" || IsText(l.Value)))))
-            return $"The labels may be {MaxLabels} at most, each a name and a text of up to {MaxText} characters without control characters.";
+            return $"The labels may be {MaxLabels} at most, each a name and a text of up to {MaxText} characters without control or invisible characters.";
         if (app.Keep is { } keep && (keep.Count > MaxKeep || !keep.All(ExternalAppStore.IsRevision)))
             return $"The revisions to keep may be {MaxKeep} at most, each of 64 hexadecimal digits in lower case.";
         return null;
     }
 
     internal static bool IsText(string? value) =>
-        !string.IsNullOrWhiteSpace(value) && value.Length <= MaxText && !value.Any(char.IsControl);
+        !string.IsNullOrWhiteSpace(value) && value.Length <= MaxText
+        // Format characters are seen by nobody, and some turn around what stands behind them.
+        && !value.EnumerateRunes().Any(r => Rune.IsControl(r) || Rune.GetUnicodeCategory(r) == UnicodeCategory.Format);
 
     private record DeployRequest(string? Revision, int? Port, string? HealthPath, List<string?>? Hosts, Dictionary<string, string?>? Env,
         double? Cpus, int? MemoryMb, int? DataMb);
