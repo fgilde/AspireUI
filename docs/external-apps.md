@@ -94,7 +94,8 @@ The owner in the table is a text the application sent. AspireUI does not check i
 
 ### When the Docker host is gone
 
-AspireUI does not let you remove a Docker host while external apps are on it. If the entry of a host is missing all the same, for
+AspireUI does not let you remove a Docker host while external apps are on it, nor destroy its machine or give its entry another
+address. That also holds for a host that only got a new address; everything else about the entry can be changed. If the entry of a host is missing all the same, for
 example because an older database was restored, its apps can be neither stopped nor started here. **Remove** then drops the records only and
 frees the place of the app under its token. The containers, networks, images and data stay on that host and have to be removed there; the
 dialog shows the names of their Compose projects.

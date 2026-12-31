@@ -65,6 +65,15 @@ public static class TargetEndpoints
             },
         })));
 
+        // Without their host nobody could stop or remove them any more. A token that chose none has its apps on this machine.
+        string? ExternalAppsOn(string id, ExternalAppStore external)
+        {
+            var apps = external.ListTokens(revoked: true).Where(t => svc.Find(t.TargetId)?.Id == id)
+                .Select(t => (t.Name, Count: external.ListApps(t.Id).Count)).Where(t => t.Count > 0).OrderBy(t => t.Name, StringComparer.Ordinal).ToList();
+            return apps.Count == 0 ? null : $"{apps.Sum(t => t.Count)} external app(s) are on this target: "
+                + string.Join(", ", apps.Select(t => $"{t.Count} of the token \"{t.Name}\"")) + " — remove them first on the page External apps";
+        }
+
         admin.MapPost("/", (TargetRequest b) =>
         {
             if (string.IsNullOrWhiteSpace(b.Name)) return Results.BadRequest(new { message = "name is required" });
@@ -78,9 +87,11 @@ public static class TargetEndpoints
             return Results.Ok(Dto(svc.Probe(saved)));
         });
 
-        admin.MapPut("/{id}", (string id, TargetRequest b) =>
+        admin.MapPut("/{id}", (string id, TargetRequest b, ExternalAppStore external) =>
         {
             if (store.Get(id) is not { } cur) return Results.NotFound();
+            // Asked before Apply, which already exchanges the secrets.
+            if (IsAnother(cur, b) && ExternalAppsOn(id, external) is { } apps) return Results.Conflict(new { message = apps });
             var t = Apply(cur with { Name = string.IsNullOrWhiteSpace(b.Name) ? cur.Name : b.Name!.Trim() }, b, secrets);
             if (Invalid(t) is { } err) return Results.BadRequest(new { message = err });
             var saved = store.Upsert(t);
@@ -95,12 +106,7 @@ public static class TargetEndpoints
             var inUse = deployments.List().Count(d => d.Target == id);
             if (inUse > 0)
                 return Results.Conflict(new { message = $"{inUse} app(s) still run on this target — move or remove them first" });
-            // Without their host nobody could stop or remove them any more. A token that chose none has its apps on the default one.
-            var apps = external.ListTokens(revoked: true).Where(t => svc.Find(t.TargetId)?.Id == id)
-                .Select(t => (t.Name, Count: external.ListApps(t.Id).Count)).Where(t => t.Count > 0).OrderBy(t => t.Name, StringComparer.Ordinal).ToList();
-            if (apps.Count > 0)
-                return Results.Conflict(new { message = $"{apps.Sum(t => t.Count)} external app(s) are on this target: "
-                    + string.Join(", ", apps.Select(t => $"{t.Count} of the token \"{t.Name}\"")) + " — remove them first on the page External apps" });
+            if (ExternalAppsOn(id, external) is { } apps) return Results.Conflict(new { message = apps });
             svc.Invalidate(id);
             secrets.Delete(store.Get(id)?.Ssh?.KeyRef);
             secrets.Delete(store.Get(id)?.Cloud?.CredRef);
@@ -143,9 +149,15 @@ public static class TargetEndpoints
 
         admin.MapGet("/providers", () => Results.Ok(ProvisionService.Providers));
         admin.MapPost("/provision", async (ProvisionRequest b) => Results.Ok(await provision.CreateAsync(b)));
-        admin.MapPost("/{id}/destroy-machine", async (string id) =>
-            store.Get(id) is { } t ? Results.Ok(await provision.DestroyAsync(t)) : Results.NotFound());
+        admin.MapPost("/{id}/destroy-machine", async (string id, ExternalAppStore external) =>
+            store.Get(id) is not { } t ? Results.NotFound()
+            : ExternalAppsOn(id, external) is { } apps ? Results.Conflict(new { message = apps }) : Results.Ok(await provision.DestroyAsync(t)));
     }
+
+    // Whether a change leads to another Docker host. Nobody can tell a machine that moved from one that is another.
+    private static bool IsAnother(DeployTarget cur, TargetRequest b) =>
+        (b.Kind ?? cur.Kind) != cur.Kind || (b.DockerHost ?? cur.DockerHost) != cur.DockerHost
+        || (b.Ssh?.Host ?? cur.Ssh?.Host) != cur.Ssh?.Host || (b.Ssh?.Port ?? cur.Ssh?.Port) != cur.Ssh?.Port;
 
     private static string? Invalid(DeployTarget t) => t.Kind switch
     {
