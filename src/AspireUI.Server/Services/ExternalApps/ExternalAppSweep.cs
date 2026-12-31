@@ -385,7 +385,7 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
             "--cap-drop", "ALL", "--cap-add", "DAC_READ_SEARCH", "--security-opt", "no-new-privileges", "--memory", "64m",
             "--volumes-from", container + ":ro", HostCapabilities.ProbeImage, "sh", "-c", SizeScript(seconds));
         if (!said.Ok) Ask(target, LookTime, "rm", "--force", name);   // the end of the client does not end the container
-        if (!said.Ok || Regex.Match(said.Log, @"\A\s*(?:([0-9]+)[ \t]+/data)?\s*(partial|unfinished)?\s*\z") is not { Success: true } size) return default;
+        if (!said.Ok || Regex.Match(said.Log, @"\A\s*(?:([0-9]+)[ \t]+/data[ \t]*(?:\r?\n\s*|\z))?(partial|unfinished)?\s*\z") is not { Success: true } size) return default;
         var word = size.Groups[2].Value;
         if (long.TryParse(size.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var kb)
             && (word == "" || store.FindToken(app.TokenId) is { } token && ExternalAppService.IsOver(kb, row.Spec, token))) return (kb, false, false);
