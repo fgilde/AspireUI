@@ -288,6 +288,19 @@ public class ExternalAppProbeTests
         Assert.DoesNotContain(host.Runs, r => r.StartsWith("network create"));
     }
 
+    // Docker does not say it of itself, or the ids end below those of the apps: then the first container that runs as an app does shows it.
+    [Theory]
+    [InlineData("error during container init: unable to setup user: invalid argument", "userns-remap")]
+    [InlineData("runc create failed: cannot set uid to unmapped user in user namespace", "userns-remap")]
+    [InlineData("runc create failed: unable to start container process", "did not run")]
+    public void A_host_without_the_users_of_the_apps_is_told_so(string log, string reason)
+    {
+        var result = With("other", false, "docker: Error response from daemon: OCI runtime create failed: " + log, out var host);
+        Assert.False(result.Ok);
+        Assert.Contains(reason, result.Reason);
+        Assert.Contains(host.Runs, r => r.Contains("-other ") && r.Contains(" --user 2000000001:2000000001 "));
+    }
+
     // Docker's own addresses may be used up by others, which says nothing about external apps.
     [Fact]
     public void Its_network_has_addresses_of_the_range_and_gives_them_back()
@@ -300,7 +313,8 @@ public class ExternalAppProbeTests
         host.Answers["network create"] = new(false, "Error response from daemon: invalid pool request: Pool overlaps with other one on this address space");
         host.Runs.Clear();
         var result = host.Probe.Ask(Local);
-        Assert.Equal((false, ExternalAppNetworks.NoAddresses), (result.Ok, result.Reason));
+        Assert.Equal((false, "No network addresses are free to check the Docker host with. An administrator of AspireUI can give external apps a larger range or another one."),
+            (result.Ok, result.Reason));
         Assert.Equal(4, host.Runs.Where(r => r.StartsWith("network create")).Distinct().Count());
         Assert.Equal(["198.18.0.8/29"], host.Store.Subnets("app", ["live-outer"], [], out _)!);
     }

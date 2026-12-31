@@ -707,6 +707,28 @@ public class ExternalAppSweepTests
         Assert.Equal(("stopped", "Its /data holds too many files to be measured."), Row(bench, app) is var row ? (row.State, row.Reason) : default);
     }
 
+    [Theory]
+    [InlineData(true, "running")]
+    [InlineData(false, "stopped")]   // the same data: a removal in between is no way around the count
+    public async Task The_count_is_forgotten_with_the_data_and_only_with_it(bool data, string state)
+    {
+        using var bench = new Bench(new(DataMb: 10));
+        var app = bench.App();
+        Saved(bench, app);
+        Size(bench, app, new(true, "unfinished"));
+        Ps(bench, Both(app, created: "2026-01-01 10:00:00 +0100 CET"));
+        var sweep = Sweep(bench);
+        await sweep.Look();
+        for (var i = 0; i < 2; i++) await sweep.Measure();
+
+        bench.Service.Remove(app, "live", data);
+        Saved(bench, app);
+        Ps(bench, Both(app, created: "2026-01-02 10:00:00 +0100 CET"));
+        await sweep.Look();
+        await sweep.Measure();
+        Assert.Equal(state, Row(bench, app).State);
+    }
+
     [Fact]
     public async Task What_was_counted_in_an_unfinished_measurement_counts_when_it_is_over_the_limit()
     {
