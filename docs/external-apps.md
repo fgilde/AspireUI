@@ -205,9 +205,9 @@ And what this does **not** hold:
   containers with the label `aspireui.external`.
 - **A Docker host with a public address** can be reached at it like any other server, if a host the app named leads there.
 
-So far all of this has run on Docker Desktop only (Docker Engine 28.5.1 with Docker Compose 2.40.3 and 2.32.4): the isolated networks, the
-template of the apps with its gateway and its data limit, and the builder. On a Linux server with a plain Docker Engine nobody has tried it
-yet. Run only code of people you trust.
+The isolated networks, the template of the apps with its gateway and its data limit, and the builder were tried on Docker Desktop only (Docker
+Engine 28.5.1 with Docker Compose 2.40.3; the networks and the template also with 2.32.4). On a Linux server with a plain Docker Engine nobody
+has tried them yet. Run only code of people you trust.
 
 ## After a restart of AspireUI
 
