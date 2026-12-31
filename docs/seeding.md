@@ -157,9 +157,11 @@ and also a name that resolves to one. A tool that ignores these variables has no
 from public registries only: the build does not get the registry sign-ins of the server. A `# syntax=` line
 may name `docker/dockerfile` and no other image.
 
-How far this holds: this section describes how the builder and its network are set up. That they keep a
-hostile build in has not been verified on a Docker host yet, so do not build sources of people you do not
-trust with it for now. The builder is started as a user without root rights and not as a privileged container,
+How far this holds: on Docker Desktop, builds that install packages worked, private addresses could not be
+reached, no app saw the cache of another one, and the options a `Dockerfile` may not use were refused. Not
+tried yet are a Linux server with a plain Docker Engine, a Docker host reached over SSH, a registry that asks
+for a sign-in, and a build that runs out of its minutes. So do not build sources of people you do not trust
+with it for now. The builder is started as a user without root rights and not as a privileged container,
 it gets neither the Docker socket nor a folder of the host, and each step is meant to run in namespaces of its
 own, which depends on what the Docker host allows. To be able to make these namespaces the builder does
 without Docker's seccomp and AppArmor profiles, as BuildKit requires, so a hole in the kernel of the host is
@@ -382,8 +384,8 @@ never do:
 Between AspireUI and a remote Docker host these requests travel over plain HTTP, with the key and the visitor's
 `Authorization` in them. Use a network you trust for that.
 
-How far this holds: like the builder, the template of the app and the rules of its gateway have not been verified on a
-Docker host yet. The networks they build on were tried on Docker Desktop 4.49.0 (engine 28.5.1).
+How far this holds: the template of the app, its networks and the rules of its gateway were tried on Docker Desktop
+(Docker Engine 28.5.1). A Linux server with a plain Docker Engine is still to come.
 
 ### Apps and stacks
 
