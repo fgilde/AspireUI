@@ -29,6 +29,7 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
     private const string Alias = "app.probe.example";
 
     private static readonly TimeSpan AskAgain = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan GoodFor = TimeSpan.FromHours(1);
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly Action<string> _log = log ?? Console.Error.WriteLine;
@@ -39,15 +40,15 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
 
     /// <summary>
     /// What a target answers. It is asked in the background, once however many wait for it, and the answer
-    /// stays until the target changes. A no that may be an outage is asked again, at most once a minute.
+    /// stays for an hour, or until the target changes. A no that may be an outage is asked again, at most once a minute.
     /// </summary>
     public Task<ExternalProbeResult> Check(DeployTarget target, bool refresh = false)
     {
         lock (_results)
         {
             if (!refresh && _results.TryGetValue(target.Id, out var known) && known.Changed == target.UpdatedAt
-                && (!known.Result.IsCompleted || known.Result.Result is { Ok: true } or { Verdict: true }
-                    || _time.GetUtcNow() - known.Asked < AskAgain))
+                && (!known.Result.IsCompleted
+                    || _time.GetUtcNow() - known.Asked < (known.Result.Result is { Ok: true } or { Verdict: true } ? GoodFor : AskAgain)))
                 return known.Result;
             var result = Task.Factory.StartNew(() => Ask(target), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
             _results[target.Id] = (target.UpdatedAt, _time.GetUtcNow(), result);
@@ -86,6 +87,10 @@ public class ExternalAppProbe(Func<DeployTarget, int, string[], DeployResult> do
             return Wrong($"Docker Compose {found} is too old. Update the compose plugin to {OldestCompose} or newer.");
         if (!run(["buildx", "version"]).Ok)
             return No("Docker Buildx is missing. Install the buildx plugin.");
+        // The way out of the proxy of a build.
+        var bridge = run(["network", "inspect", "--format", "{{.Name}}", "bridge"]);
+        if (!bridge.Ok)
+            return No("Docker's default network \"bridge\" is missing, and no build could fetch anything without it. Take \"bridge\": \"none\" out of the settings of the Docker daemon.", Line(bridge.Log));
 
         var name = namePrefix + Guid.NewGuid().ToString("n")[..12];
         var runs = Regex.IsMatch(engine.Log.Trim(), @"\A[0-9][0-9A-Za-z.+~-]{0,40}\z") ? engine.Log.Trim() : "an unknown version";

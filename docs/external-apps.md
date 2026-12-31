@@ -27,13 +27,15 @@ of their own, looks whether they really are cut off, and removes them. There are
 - **does not qualify**, with the reason. Update what it names and check again.
 - **could not be checked to the end**: Docker did not answer, or something the check needs is missing. The reason says what.
 
-Without a yes nothing is built or started on that host. What it needs:
+Without a yes nothing is built or started on that host. AspireUI also checks by itself before a deploy or a build, and an answer counts for an hour. So
+after you change something on the host, press **Check**. What it needs:
 
 | Needed | Why |
 | --- | --- |
 | Docker Engine 28 or newer | Isolated networks: a container in one cannot reach the Docker host through it. The check tries this and does not go by the version number |
 | Docker Compose 2.23.1 or newer | The configuration of the gateway is written into the compose file. Older versions cannot do that |
 | Docker Buildx | Builds the images |
+| Docker's default network `bridge` | The way out for the proxy of a build. It is there unless the daemon was told `"bridge": "none"` |
 | User namespaces for users without root rights | The builder runs without root rights. On Ubuntu 24.04 or newer: `sysctl kernel.apparmor_restrict_unprivileged_userns=0` |
 
 The host has to be this machine, one over SSH or one over TCP. Kubernetes and cloud targets cannot run external apps.
