@@ -84,7 +84,7 @@ public class ExternalAppGatewayTests
         {
             var config = ExternalAppGateway.Config(5000, path, Key, Words(hosts), [.. Words(origins).Select(o => ExternalAppGateway.PrivateOrigin(o)!)], refused);
             DeployResult Check(string text) => new DeployService().RunArgv(120_000, "run", "--rm", "--name", "axtest-config-" + Guid.NewGuid().ToString("n")[..12],
-                "--network", "none", "--env", "CONFIG=" + text, "--entrypoint", "sh", ExternalAppCompose.GatewayImage, "-c", "printf '%s\\n' \"$CONFIG\" > /tmp/h.cfg; haproxy -c -V -f /tmp/h.cfg");
+                "--network", "none", "--env", "CONFIG=" + text, "--entrypoint", "sh", ExternalAppCompose.GatewayImage, "-c", "printf '%s\\n' \"$CONFIG\" > /tmp/h.cfg; haproxy -c -V -f /tmp/h.cfg 2>&1");
             var said = Check(config);
             Assert.True(said.Ok && said.Log.Contains("Configuration file is valid") && !said.Log.Contains("WARNING") && !said.Log.Contains("ALERT"), said.Log + "\n" + config);
             Assert.False(Check(config.Replace("default_backend app", "default_backend nothing")).Ok);   // it does look
