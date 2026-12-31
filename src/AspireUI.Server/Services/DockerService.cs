@@ -54,10 +54,11 @@ public class DockerService(DeployService deploy)
         var r = deploy.Docker(".", $"volume rm {Sanitize(name)}");
         return (r.Ok, r.Log);
     }
-    // Prune dangling images/stopped containers only; not volumes (would delete app data).
+    // Prune dangling images/stopped containers only; not volumes (would delete app data),
+    // and not what an external app that is stopped consists of.
     public (bool ok, string log) Prune(string kind)
     {
-        var cmd = kind switch { "images" => "image prune -f", "containers" => "container prune -f", _ => "" };
+        var cmd = kind switch { "images" => "image prune -f", "containers" => $"container prune -f --filter label!={ExternalApps.ExternalAppBuilder.Label}", _ => "" };
         if (cmd.Length == 0) return (false, "unknown prune kind");
         var r = deploy.Docker(".", cmd);
         return (r.Ok, r.Log);

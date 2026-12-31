@@ -209,10 +209,43 @@ public class DeployService
         return Collect(psi, timeoutMs, includeStdErrOnSuccess: true);
     }
 
-    private DeployResult RunArgv(int timeoutMs, params string[] argv)
+    public DeployResult RunArgv(int timeoutMs, params string[] argv)
     {
         var psi = Psi(null, argv);
         return Collect(psi, timeoutMs, includeStdErrOnSuccess: false);
+    }
+
+    /// <summary>
+    /// The same until the token is cancelled, which kills the process and what it started. With
+    /// <paramref name="line"/> each line goes there as it comes, and the result holds none.
+    /// </summary>
+    public DeployResult RunArgv(Action<string>? line, CancellationToken stop, params string[] argv)
+    {
+        var (output, errors) = (new List<string>(), new List<string>());
+        DataReceivedEventHandler To(List<string> lines) => (_, e) =>
+        {
+            if (e.Data is null) return;
+            if (line is not null) line(e.Data);
+            else lines.Add(e.Data);
+        };
+        try
+        {
+            if (stop.IsCancellationRequested) return new(false, "stopped");
+            using var p = new Process { StartInfo = Psi(null, argv) };
+            p.OutputDataReceived += To(output);
+            p.ErrorDataReceived += To(errors);
+            p.Start();
+            p.BeginOutputReadLine();
+            p.BeginErrorReadLine();
+            try { p.WaitForExitAsync(stop).GetAwaiter().GetResult(); }
+            catch (OperationCanceledException)
+            {
+                try { p.Kill(entireProcessTree: true); } catch { }
+                return new(false, "stopped");
+            }
+            return new(p.ExitCode == 0, string.Join('\n', p.ExitCode == 0 ? output : output.Concat(errors)));
+        }
+        catch (Exception e) { return new(false, e.Message); }
     }
 
     private static DeployResult Collect(ProcessStartInfo psi, int timeoutMs, bool includeStdErrOnSuccess)

@@ -36,11 +36,12 @@ RUN dotnet publish src/AspireUI.Server -c Release -o /app -p:IsPublishable=true
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS runtime
 
 ARG COMPOSE_VERSION=v2.32.4
+ARG BUILDX_VERSION=v0.29.1
 ARG TARGETARCH
 RUN apt-get update \
     && apt-get install -y --no-install-recommends docker.io unzip openssh-client util-linux \
     && rm -rf /var/lib/apt/lists/* \
-    # docker.io ships the CLI but NOT the compose v2 plugin — drop the plugin binary in.
+    # docker.io ships the CLI but NOT the compose v2 and buildx plugins — drop the plugin binaries in.
     && mkdir -p /usr/local/lib/docker/cli-plugins \
     && case "${TARGETARCH:-amd64}" in \
          amd64) COMPOSE_ARCH=x86_64 ;; \
@@ -49,7 +50,9 @@ RUN apt-get update \
        esac \
     && curl -fSL "https://github.com/docker/compose/releases/download/${COMPOSE_VERSION}/docker-compose-linux-${COMPOSE_ARCH}" \
          -o /usr/local/lib/docker/cli-plugins/docker-compose \
-    && chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+    && curl -fSL "https://github.com/docker/buildx/releases/download/${BUILDX_VERSION}/buildx-${BUILDX_VERSION}.linux-${TARGETARCH:-amd64}" \
+         -o /usr/local/lib/docker/cli-plugins/docker-buildx \
+    && chmod +x /usr/local/lib/docker/cli-plugins/docker-compose /usr/local/lib/docker/cli-plugins/docker-buildx
 
 # The Aspire CLI (keep in sync with the Aspire.Hosting.* version in Directory.Packages.props) —
 # Hosting's compose publish shells it. Taken from the RID-specific NuGet package (a single

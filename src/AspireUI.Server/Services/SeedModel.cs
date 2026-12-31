@@ -16,7 +16,8 @@ public record SeedDoc(
     List<SeedApp>? Apps = null,
     List<SeedAppSource>? AppSources = null,
     List<SeedToken>? Tokens = null,
-    bool Deploy = false)
+    bool Deploy = false,
+    List<SeedExternalToken>? ExternalTokens = null)
 {
     /// <summary>Concatenates two documents; later entries win only where a name collides at apply time.</summary>
     public static SeedDoc Merge(SeedDoc a, SeedDoc b)
@@ -29,7 +30,7 @@ public record SeedDoc(
         }
         return new SeedDoc(Concat(a.Users, b.Users), Concat(a.Targets, b.Targets), settings,
             Concat(a.Stacks, b.Stacks), Concat(a.Apps, b.Apps), Concat(a.AppSources, b.AppSources),
-            Concat(a.Tokens, b.Tokens), a.Deploy || b.Deploy);
+            Concat(a.Tokens, b.Tokens), a.Deploy || b.Deploy, Concat(a.ExternalTokens, b.ExternalTokens));
     }
 
     private static List<T>? Concat<T>(List<T>? a, List<T>? b) =>
@@ -53,6 +54,13 @@ public record SeedTarget(string Name, string Kind = TargetKind.Ssh, string? Host
 
 /// <summary>A bearer token for automation. The value is given, not generated: it has to be known to be used.</summary>
 public record SeedToken(string Name, string Username, string Token);
+
+/// <summary>
+/// A token another application runs its own apps with. It is no user's and opens /api/external only.
+/// Target is the id or name of a deploy target; left out it is this machine.
+/// </summary>
+public record SeedExternalToken(string Name, string Token, ExternalAppLimits? Limits = null,
+    List<string>? PrivateOrigins = null, string? Target = null);
 
 public record SeedAppSource(string Name, string Url);
 
@@ -244,6 +252,10 @@ public static class SeedParse
         }
         return list;
     }
+
+    /// <summary>One token named <c>external</c>, with its <c>;</c>-separated private origins.</summary>
+    public static List<SeedExternalToken>? ExternalToken(string? token, string? privateOrigins) =>
+        string.IsNullOrWhiteSpace(token) ? null : [new("external", token, PrivateOrigins: [.. Entries(privateOrigins)])];
 
     /// <summary>Paths to directories or compose files, one stack each.</summary>
     public static List<SeedStack> PathStacks(string? raw) =>

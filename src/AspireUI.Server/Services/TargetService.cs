@@ -28,6 +28,9 @@ public class TargetService(TargetStore targets, SecretStore secrets, string work
 
     public DeployTarget Resolve(string? id) => targets.Resolve(id);
 
+    /// <summary>The target with this id, the default one without an id, and null when it is gone: no other one instead.</summary>
+    public DeployTarget? Find(string? id) => Resolve(id) is var found && (id is null || found.Id == id) ? found : null;
+
     // One runner per target, rebuilt when the target changes (host, key, certificates).
     public DeployService Runner(DeployTarget t)
     {
@@ -39,6 +42,13 @@ public class TargetService(TargetStore targets, SecretStore secrets, string work
     }
 
     public DeployService Runner(string? id) => Runner(Resolve(id));
+
+    /// <summary>Runs docker for a target with more in its environment: what <see cref="ExternalApps.ExternalDocker"/> asks for.</summary>
+    public DeployResult Docker(DeployTarget t, IReadOnlyDictionary<string, string> env, Action<string>? line, CancellationToken stop, string[] argv)
+    {
+        var runner = Runner(t);
+        return runner.WithEnvironment(new Dictionary<string, string>([.. runner.Environment, .. env])).RunArgv(line, stop, argv);
+    }
 
     public void Invalidate(string id) => _runners.TryRemove(id, out _);
 

@@ -12,6 +12,7 @@
 - [Umbrel & Unraid stores](app-stores.md)
 - [Live Resources & Logs](live-resources.md)
 - [Users & permissions](users-and-permissions.md)
+- [External apps](external-apps.md)
 - [Seeding an install](seeding.md)
 - [Export, import & support](instance-transfer.md)
 - [UI, Themes & Shortcuts](ui-and-shortcuts.md)

@@ -599,3 +599,45 @@ export const deleteDomain = (stackId: string, proxyId: number): Promise<void> =>
   fetch(`${base}/stacks/${stackId}/hosting/domain/${proxyId}`, { method: "DELETE" }).then(r => { if (!r.ok) return r.text().then(t => { throw new Error(t || r.statusText); }); });
 export const setDomainEnabled = (stackId: string, proxyId: number, enabled: boolean): Promise<void> =>
   fetch(`${base}/stacks/${stackId}/hosting/domain/${proxyId}/enabled`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled }) }).then(r => { if (!r.ok) return r.text().then(t => { throw new Error(t || r.statusText); }); });
+
+// --- external apps (administrators only) ---
+export interface ExternalLimits {
+  maxApps: number; cpus: number; memoryMb: number; pids: number; dataMb: number; contextMb: number; imageMb: number; buildMinutes: number;
+}
+export interface ExternalTokenInfo {
+  id: string; name: string; prefix: string; createdAt: string; lastUsed?: string | null; revokedAt?: string | null;
+  limits: ExternalLimits; privateOrigins: string[]; targetId?: string | null; target?: string | null; apps: number;
+}
+// reason: what the last deploy, start or stop said; seen: what the last look at the Docker host found. No revision: nobody can say which runs.
+export interface ExternalEnvironmentInfo {
+  name: string; state: string; reason?: string | null; seen?: string | null; note?: string | null; wanted: boolean; checkedAt?: string | null; revision?: string | null;
+  usedKb?: number | null; dataLimitMb: number; overLimit: boolean; address?: string | null;
+}
+export interface ExternalAppInfo {
+  id: string; externalId: string; name: string; owner: string; tokenId: string; token: string; tokenRevoked: boolean;
+  volumes: string[]; projects: string[]; environments: ExternalEnvironmentInfo[];
+  hostGone: boolean;   // its Docker host was removed from AspireUI, not: it does not answer
+}
+// "unknown": the host did not answer, or something it needs is missing, and it may answer otherwise later.
+export interface ExternalProbeInfo { target: string; result: "ok" | "no" | "unknown"; reason?: string | null }
+
+const external = `${base}/external-admin`;
+export const externalTokens = (): Promise<ExternalTokenInfo[]> => fetch(`${external}/tokens`).then(ok);
+export const createExternalToken = (b: { name: string; limits: ExternalLimits; privateOrigins: string[]; targetId: string | null }):
+  Promise<{ token: ExternalTokenInfo; secret: string }> => fetch(`${external}/tokens`, json("POST", b)).then(ok);
+export const saveExternalToken = (id: string, b: { limits: ExternalLimits; privateOrigins: string[] }): Promise<ExternalTokenInfo> =>
+  fetch(`${external}/tokens/${id}`, json("PUT", b)).then(ok);
+export const revokeExternalToken = (id: string): Promise<ExternalTokenInfo> => fetch(`${external}/tokens/${id}`, { method: "DELETE" }).then(ok);
+export const externalApps = (): Promise<ExternalAppInfo[]> => fetch(`${external}/apps`).then(ok);
+export const stopExternalApp = (id: string, environment: string): Promise<ExternalAppInfo> =>
+  fetch(`${external}/apps/${id}/${environment}/stop`, { method: "POST" }).then(ok);
+export const startExternalApp = (id: string, environment: string): Promise<ExternalAppInfo> =>
+  fetch(`${external}/apps/${id}/${environment}/start`, { method: "POST" }).then(ok);
+export const removeExternalApp = (id: string, data: boolean): Promise<void> => fetch(`${external}/apps/${id}?data=${data}`, { method: "DELETE" }).then(okVoid);
+export const externalAppLogs = (id: string, environment: string, tail: number): Promise<string> =>
+  fetch(`${external}/apps/${id}/${environment}/logs?tail=${tail}`).then(async r => {
+    if (r.status === 401) onUnauthorized();
+    if (!r.ok) await fail(r);
+    return r.text();
+  });
+export const probeExternalHost = (targetId: string): Promise<ExternalProbeInfo> => fetch(`${external}/probe`, json("POST", { targetId })).then(ok);

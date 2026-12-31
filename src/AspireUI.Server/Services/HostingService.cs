@@ -5,13 +5,14 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using AspireUI.Server.Models;
+using AspireUI.Server.Services.ExternalApps;
 
 namespace AspireUI.Server.Services;
 
 public record ServiceStatus(string Name, string Service, string Image, string State, string Status, string Ports);
 
 public class HostingService(DeploymentStore store, PublishService publish, DeployService deploy,
-    ProxyService? proxy = null, TargetService? targets = null, OrchestratorService? orchestrator = null)
+    ProxyService? proxy = null, TargetService? targets = null, OrchestratorService? orchestrator = null, ExternalAppStore? externalApps = null)
 {
     public static string Project(string stackId) => "aspireui-" + stackId[..Math.Min(8, stackId.Length)];
 
@@ -243,6 +244,11 @@ public class HostingService(DeploymentStore store, PublishService publish, Deplo
         try { var l = new System.Net.Sockets.TcpListener(address, p); l.Start(); l.Stop(); return true; }
         catch { return false; }
     }
+
+    /// <summary>What the apps on a target have besides the one with this id, also those that are stopped, which docker does not list.</summary>
+    public HashSet<int> PortsOfOthers(string id, DeployTarget target) =>
+        [.. store.List().Where(x => x.Id != id && x.Target == target.Id).SelectMany(x => (x.Ports ?? new()).Where(p => p.Public).Select(p => p.Host)),
+            .. externalApps?.HostPorts(other => targets is null || targets.Find(other)?.Id == target.Id) ?? []];
 
     public static int AllocateHostPort(ISet<int> used) => AllocateHostPort(used, 20000, 29999, PortFree);
 
@@ -647,8 +653,7 @@ public class HostingService(DeploymentStore store, PublishService publish, Deplo
             var needsBuild = stack.Nodes.Any(n => n.AddMethod == "AddDockerfile");
             // Ports are per machine: what other apps on *this* target use, plus whatever else that
             // daemon already publishes (containers we did not create).
-            var used = new HashSet<int>(store.List().Where(x => x.Id != id && x.Target == target.Id)
-                .SelectMany(x => (x.Ports ?? new()).Where(p => p.Public).Select(p => p.Host)));
+            var used = PortsOfOthers(id, target);
             var prev = (existing?.Ports ?? new()).ToDictionary(p => p.Container);
             var own = prev.Values.Where(p => p.Public).Select(p => p.Host).ToHashSet();
             if (targets is not null)

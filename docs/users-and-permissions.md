@@ -27,6 +27,9 @@ one away takes effect immediately — the user does not have to log out first.
 | **Users** (`users`) | Create users and grant permissions — see the limits below. |
 | **Activity log** (`audit`) | Read who did what, to which app, and when. |
 
+The page [External apps](external-apps.md) has no permission of its own: it needs the admin flag. It shows the apps and tokens of
+other applications, and somebody with every permission on this list still does not get in.
+
 Anyone who is logged in can always **look**: the app list, an app's status and its logs. That is the
 floor, and it is why a user with an empty list is a viewer rather than a locked-out account.
 

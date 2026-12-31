@@ -1,5 +1,6 @@
 using System.Text.Json;
 using AspireUI.Server.Models;
+using AspireUI.Server.Services.ExternalApps;
 using Microsoft.AspNetCore.Identity;
 
 namespace AspireUI.Server.Services;
@@ -36,7 +37,8 @@ public static class Seeder
             tokens: new ApiTokenStore(dbPath),
             appSources: new AppSourceService(settings, CatalogService.AppSourceCacheDir()),
             catalog: new CatalogService(),
-            workspace: workspace);
+            workspace: workspace,
+            externalApps: new ExternalAppStore(dbPath, secrets));
     }
 
     // Testable core: pure over the given stores + env map. The stores past `env` are optional so a test
@@ -44,7 +46,8 @@ public static class Seeder
     public static void Seed(UserStore users, StackStore stacks, SettingsStore settings,
         IReadOnlyDictionary<string, string?> env,
         TargetStore? targets = null, SecretStore? secrets = null, ApiTokenStore? tokens = null,
-        AppSourceService? appSources = null, CatalogService? catalog = null, string? workspace = null)
+        AppSourceService? appSources = null, CatalogService? catalog = null, string? workspace = null,
+        ExternalAppStore? externalApps = null)
     {
         var doc = DocFrom(env);
 
@@ -56,6 +59,7 @@ public static class Seeder
         SeedDocSettings(settings, doc.Settings);
         if (targets is not null && secrets is not null) SeedTargets(targets, secrets, doc.Targets);
         if (tokens is not null) SeedTokens(tokens, users, doc.Tokens);
+        if (externalApps is not null) SeedExternalTokens(externalApps, targets, doc.ExternalTokens);
         if (appSources is not null) SeedAppSources(appSources, doc.AppSources);
 
         var made = new List<string>();
@@ -91,6 +95,7 @@ public static class Seeder
             Apps: SeedParse.Apps(V("ASPIREUI_SEED_APPS")),
             AppSources: SeedParse.AppSources(V("ASPIREUI_APP_SOURCES")),
             Tokens: SeedParse.Tokens(V("ASPIREUI_API_TOKENS")),
+            ExternalTokens: SeedParse.ExternalToken(V("ASPIREUI_EXTERNAL_APPS_TOKEN"), V("ASPIREUI_EXTERNAL_APPS_PRIVATE_ORIGINS")),
             Deploy: SeedParse.Truthy(V("ASPIREUI_SEED_DEPLOY"))));
     }
 
@@ -215,6 +220,31 @@ public static class Seeder
             if (users.FindByUsername(t.Username) is not { } u) continue;
             if (tokens.List(u.Id).Any(x => string.Equals(x.Name, t.Name, StringComparison.OrdinalIgnoreCase))) continue;
             tokens.Create(u.Id, string.IsNullOrWhiteSpace(t.Name) ? "seeded" : t.Name.Trim(), t.Token.Trim());
+        }
+    }
+
+    /// <summary>
+    /// Tokens for external apps, by name. Unlike the rest of the seed a changed value is applied, because
+    /// the application's secret was renewed; everything else about a token that is there stays.
+    /// </summary>
+    public static void SeedExternalTokens(ExternalAppStore externalApps, TargetStore? targets, IEnumerable<SeedExternalToken>? list)
+    {
+        var given = (list ?? []).ToList();
+        if (given.Any(t => t is null)) Console.Error.WriteLine("seed: an empty entry in externalTokens is left out");
+        // The last one of a name only: two values would take turns at every start and undo a revocation.
+        foreach (var same in given.Where(t => t is not null).GroupBy(t => t.Name?.Trim() ?? "", StringComparer.OrdinalIgnoreCase))
+        {
+            var t = same.Last();
+            if (same.Count() > 1) Console.Error.WriteLine($"seed: external apps token '{t.Name}': the name is there {same.Count()} times, and only the last one counts");
+            // An unknown target is kept as it is written: such a token creates nothing, instead of using this machine.
+            var target = Blank(t.Target);
+            target = targets?.List().FirstOrDefault(x => x.Id == target || string.Equals(x.Name, target, StringComparison.OrdinalIgnoreCase))?.Id ?? target;
+            try
+            {
+                if (externalApps.SeedToken(t.Name!, t.Token, t.Limits ?? new(), t.PrivateOrigins ?? [], target) is { } reason)
+                    Console.Error.WriteLine($"seed: external apps token '{t.Name}': {reason}");
+            }
+            catch (ArgumentException ex) { Console.Error.WriteLine($"seed: external apps token '{t.Name}': {ex.Message}"); }
         }
     }
 
