@@ -198,7 +198,7 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
             Tell("look " + place.Id, $"external apps: target {place.Id} does not say what runs there: {problem}");
             var since = Stamp(last);
             // The last state stays, and so does what the last deploy said.
-            foreach (var row in rows.Where(r => r.State is not ("deploying" or "failed")))
+            foreach (var row in rows.Where(r => r.State != "deploying"))
                 service.Saw(row, row with { Seen = $"{NotAsked}{since} UTC: {(place.Target is null ? "AspireUI does not know its Docker host any more" : "the Docker host does not answer")}." });
             return;
         }
@@ -225,7 +225,7 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
         // What failed stays failed until the app is well: the version before a failed deploy, or one that came up after all.
         // What the deploy said stays also then, for its author, until the next deploy, start or stop. Good for the first time
         // is for a deploy or a start to say, which know the version.
-        var after = row.State == "failed" && state != "running" ? row
+        var after = row.State == "failed" && state != "running" ? row with { Seen = seen }
             : row with { State = state, Seen = seen, CheckedAt = answered && row.CheckedAt is not null ? now : row.CheckedAt };
         // Why it was stopped is not true any more of one that somebody started past this server.
         if (row is { State: "stopped", Wanted: false } && state != "stopped") after = after with { Reason = null };
@@ -440,10 +440,11 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
         new[] { "app", "gateway" }.All(s => parts.Any(p => p.Service == s && p.State == "running"));
 
     // Paused is what somebody chose, and one that docker restarts is docker's to start: neither is made anew. An app that runs
-    // stays as it is when only its gateway does not, unless a deploy was cut off: then it may be of another version than the row.
+    // stays as it is when only its gateway does not, unless a deploy was cut off or nobody knows its version: then it may be
+    // another one than that of the row.
     private static ExternalStart How(ExternalEnvironment row, List<Container> parts) =>
         Runs(parts) || parts.Any(p => p.State is "paused" or "restarting") ? ExternalStart.None
-        : row.CheckedAt is not null && parts.Any(p => p is { Service: "app", State: "running" }) ? ExternalStart.Missing : ExternalStart.Anew;
+        : row is { CheckedAt: not null, Revision: not "" } && parts.Any(p => p is { Service: "app", State: "running" }) ? ExternalStart.Missing : ExternalStart.Anew;
 
     private DeployResult Ask(DeployTarget target, TimeSpan limit, params string[] argv)
     {

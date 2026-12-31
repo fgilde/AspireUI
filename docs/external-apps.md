@@ -117,7 +117,7 @@ AspireUI does not let you remove a Docker host while external apps are on it, no
 address. That also holds for a host that only got a new address; everything else about the entry can be changed. If the entry of a host is missing all the same, for
 example because an older database was restored, its apps can be neither stopped nor started here. **Remove** then drops the records only and
 frees the place of the app under its token. The containers, networks, images and data stay on that host and have to be removed there; the
-dialog shows the names of their Compose projects.
+dialog shows the names of their Compose projects. AspireUI does not touch them any more, also when you add the host again.
 
 A token without apps does not keep its host. Once the host is removed, the token shows it as **gone** and can do nothing: revoke it
 and make a new one.

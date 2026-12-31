@@ -362,7 +362,7 @@ public partial class ExternalAppService
             finally { End(app, environment, work); }
             return;
         }
-        RemoveWhole(app, name => RemoveOne(app, name, data), () => { if (!_builder.Remove(app).GetAwaiter().GetResult()) throw Kept(); });
+        RemoveWhole(app, name => RemoveOne(app, name, data), onHost: true, rest: () => { if (!_builder.Remove(app).GetAwaiter().GetResult()) throw Kept(); });
     }
 
     /// <summary>
@@ -372,7 +372,7 @@ public partial class ExternalAppService
     public bool DropRecords(ExternalApp app)
     {
         if (TargetOf(app) is not null) return false;
-        RemoveWhole(app, _ => { }, () =>
+        RemoveWhole(app, _ => { }, onHost: false, rest: () =>
         {
             _builder.Remove(app).GetAwaiter().GetResult();   // ends its builds; it cannot reach the host either, and says so in the log
             // It holds secrets.
@@ -386,7 +386,7 @@ public partial class ExternalAppService
         return true;
     }
 
-    private void RemoveWhole(ExternalApp app, Action<string> each, Action rest)
+    private void RemoveWhole(ExternalApp app, Action<string> each, bool onHost, Action rest)
     {
         lock (_gate) if (!_removing.Add(app.Id)) throw Busy();
         try
@@ -398,7 +398,7 @@ public partial class ExternalAppService
                 finally { End(app, name, work); }
             }
             rest();
-            _store.DeleteApp(app.Id);
+            _store.DeleteApp(app.Id, onHost);
         }
         finally { lock (_gate) _removing.Remove(app.Id); }
     }

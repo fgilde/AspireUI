@@ -267,21 +267,22 @@ public class ExternalAppStore
     }
 
     /// <summary>Removes an app with its builds, its environments and their secrets: all of it or nothing.</summary>
-    public void DeleteApp(string id)
+    /// <param name="onHost">It was removed on its Docker host too, so what is ever found there is a leftover.</param>
+    public void DeleteApp(string id, bool onHost = true)
     {
         lock (_writes)
         {
             var references = ListEnvironments(id).SelectMany(References).ToList();
             With("""
                 INSERT OR REPLACE INTO external_removed (app_id,name,external_id,removed_at,over_mb)
-                    SELECT a.id, e.value, a.external_id, $n, NULL FROM external_apps a, json_each('["live","preview"]') e WHERE a.id=$i;
+                    SELECT a.id, e.value, a.external_id, $n, NULL FROM external_apps a, json_each('["live","preview"]') e WHERE a.id=$i AND $h;
                 DELETE FROM secrets WHERE 'sec:' || id IN (SELECT value FROM json_each($r));
                 DELETE FROM external_environments WHERE app_id=$i;
                 DELETE FROM external_builds WHERE app_id=$i;
                 DELETE FROM external_networks WHERE app_id=$i;
                 DELETE FROM external_uids WHERE app_id=$i;
                 DELETE FROM external_apps WHERE id=$i;
-                """, [("$i", id), ("$n", Now()), ("$r", ToJson(references))], cmd =>
+                """, [("$i", id), ("$n", Now()), ("$r", ToJson(references)), ("$h", onHost)], cmd =>
             {
                 using var all = cmd.Connection!.BeginTransaction();
                 cmd.Transaction = all;
