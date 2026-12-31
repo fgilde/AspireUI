@@ -292,6 +292,7 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
                     _told.TryRemove(key, out _);
                     _unmeasured.TryRemove(key, out _);
                     if (row.Note is not null) store.SetNote(app.Id, row.Name, null);
+                    store.SetUsed(app.Id, row.Name, used);
                     service.StopOver(app, row.Name, used);
                     continue;
                 }

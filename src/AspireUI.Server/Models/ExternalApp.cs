@@ -9,7 +9,7 @@ public record ExternalAppLimits(int MaxApps = 20, double Cpus = 0.5, int MemoryM
 
 /// <summary><c>PrivateOrigins</c>, e.g. http://192.168.1.5:8080, are set by an administrator only; see <c>ExternalAppGateway</c>.</summary>
 public record ExternalToken(string Id, string Name, string Prefix, string CreatedAt, string? LastUsed, ExternalAppLimits Limits,
-    IReadOnlyList<string> PrivateOrigins, string? TargetId);
+    IReadOnlyList<string> PrivateOrigins, string? TargetId, string? RevokedAt = null);
 
 /// <summary><c>Id</c> is ours and random, <c>ExternalId</c> is the caller's. Docker names are made of <c>Id</c> alone.</summary>
 public record ExternalApp(string Id, string TokenId, string ExternalId, string Name, string Owner,
@@ -23,10 +23,12 @@ public record ExternalBuild(string AppId, string Revision, string State, string 
 /// Name: live | preview. State: deploying | running | unhealthy | stopped | failed. <c>CheckedAt</c> is empty until
 /// <c>Spec</c> has answered once; until then <c>Good</c> is the last version that did, if there was one. <c>OverMb</c> is the
 /// limit its data was over when it was stopped for it; it is not started again under the same one. <c>Note</c> is
-/// something to know that changes nothing: that its data cannot be measured.
+/// something to know that changes nothing: that its data cannot be measured. <c>UsedKb</c> is what /data held at the last
+/// measurement that succeeded.
 /// </summary>
 public record ExternalEnvironment(string AppId, string Name, string Revision, string State, string? Reason, int HostPort,
-    string GatewayKeyRef, ExternalDeploy Spec, bool Wanted, string? CheckedAt, ExternalGood? Good = null, int? OverMb = null, string? Note = null);
+    string GatewayKeyRef, ExternalDeploy Spec, bool Wanted, string? CheckedAt, ExternalGood? Good = null, int? OverMb = null, string? Note = null,
+    long? UsedKb = null);
 
 /// <summary>An environment that was removed on purpose, and when. <c>OverMb</c>: its data stayed, and is over this limit.</summary>
 public record ExternalRemoved(string ExternalId, DateTimeOffset At, int? OverMb);

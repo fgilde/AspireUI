@@ -7,6 +7,7 @@ import { Users } from "./pages/Users";
 import { Profile } from "./pages/Profile";
 import { Hosting } from "./pages/Hosting";
 import { Storage } from "./pages/Storage";
+import { ExternalApps } from "./pages/ExternalApps";
 import Hooks from "./pages/Hooks";
 import { AppDetail } from "./pages/AppDetail";
 import { AuthGate } from "./auth/AuthGate";
@@ -41,6 +42,11 @@ function UsersGate({ children }: { children: ReactNode }) {
   return can(status?.user, PERM_USERS) ? children : <Navigate to="/" replace />;
 }
 
+function AdminGate({ children }: { children: ReactNode }) {
+  const { status } = useAuth();
+  return status?.user?.isAdmin ? children : <Navigate to="/" replace />;
+}
+
 function EditorGate({ children }: { children: ReactNode }) {
   const { status } = useAuth();
   return canOpenEditor(status?.user) ? children : <Navigate to="/hosting" replace />;
@@ -60,6 +66,7 @@ export default function App() {
         <Route path="/hosting" element={<Hosting />} />
         <Route path="/storage" element={<Storage />} />
         <Route path="/hooks" element={<Hooks />} />
+        <Route path="/external-apps" element={<AdminGate><ExternalApps /></AdminGate>} />
         <Route path="/app/:id" element={<AppDetail />} />
         <Route path="/users" element={<UsersGate><Users /></UsersGate>} />
       </Routes>

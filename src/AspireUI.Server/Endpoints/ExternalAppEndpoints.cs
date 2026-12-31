@@ -278,17 +278,17 @@ public static class ExternalAppEndpoints
     private static void NameInAudit(HttpContext ctx, ExternalApp app) =>
         AuditMiddleware.Names(ctx, app.Id, $"{app.Name} ({app.Owner})");
 
-    private static IResult Error(int status, string code, string message) => Results.Json(new { code, message }, statusCode: status);
+    internal static IResult Error(int status, string code, string message) => Results.Json(new { code, message }, statusCode: status);
 
     // The same words for an unknown app and for one of another token.
     private const string Nothing = "There is nothing here for this token.";
     private static IResult NotFound() => Error(StatusCodes.Status404NotFound, "external.not_found", Nothing);
 
     // What a deploy may not set is refused and not left out in silence.
-    private static readonly JsonSerializerOptions Strict = new(JsonSerializerDefaults.Web) { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
+    internal static readonly JsonSerializerOptions Strict = new(JsonSerializerDefaults.Web) { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
 
     /// <summary>The body, or null when it is too large or not what was asked for.</summary>
-    private static async Task<T?> ReadBody<T>(HttpContext ctx, JsonSerializerOptions? options = null) where T : class
+    internal static async Task<T?> ReadBody<T>(HttpContext ctx, JsonSerializerOptions? options = null) where T : class
     {
         if (ctx.Request.ContentLength > MaxBodyBytes) return null;
         if (ctx.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } size) size.MaxRequestBodySize = MaxBodyBytes;
@@ -310,7 +310,7 @@ public static class ExternalAppEndpoints
         return null;
     }
 
-    private static bool IsText(string? value) =>
+    internal static bool IsText(string? value) =>
         !string.IsNullOrWhiteSpace(value) && value.Length <= MaxText && !value.Any(char.IsControl);
 
     private record DeployRequest(string? Revision, int? Port, string? HealthPath, List<string?>? Hosts, Dictionary<string, string?>? Env,

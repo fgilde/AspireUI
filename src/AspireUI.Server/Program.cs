@@ -132,6 +132,7 @@ app.MapOidcEndpoints();
 app.MapChatEndpoints();
 app.MapStackEndpoints();
 app.MapExternalAppEndpoints();
+app.MapExternalAppAdminEndpoints();
 app.MapMethods("/api/{**rest}", new[] { "GET", "HEAD", "POST", "PUT", "DELETE", "PATCH" }, () => Results.NotFound());
 app.MapFallbackToFile("index.html", new StaticFileOptions { OnPrepareResponse = cacheHeaders });
 

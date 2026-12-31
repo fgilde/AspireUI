@@ -82,7 +82,8 @@ ASPIREUI_EXTERNAL_APPS_TOKEN=a_long_random_value_of_32_characters_or_more
 ASPIREUI_EXTERNAL_APPS_PRIVATE_ORIGINS=http://192.168.1.5:8080;https://nas.example.com
 ```
 
-Another application can keep apps of its own on this install. Its token belongs to no user: it opens
+Another application can keep apps of its own on this install. This section is for its author and for the seed; what it means for
+whoever runs AspireUI is in [External apps](external-apps.md), and an administrator can make tokens on that page too. Its token belongs to no user: it opens
 `/api/external` and nothing else, and no session or api token of a user opens those routes. The variable
 seeds one token named `external`; the seed file takes any number under `externalTokens`, each with its own
 `limits`, `privateOrigins` and `target` (the name of a deploy target, this machine when left out).
@@ -262,8 +263,8 @@ knows nothing of, such as those of another AspireUI on the same Docker host, are
 **Storage** lists the images, containers, volumes and networks of external apps under **Kept**, with the id of the app. They
 cannot be selected there, and neither the automatic clean-up nor **Build cache** touches them: the builders of external apps
 keep a cache of their own. That also holds for the data of an environment that was removed without `data=true`, and for what
-belongs to an app this AspireUI does not know. Such volumes stay until the app is deleted, or until you remove them with
-Docker yourself. The page is about the Docker host AspireUI runs on, not about other targets.
+belongs to an app this AspireUI does not know. Such volumes stay until the app is deleted, or until you
+[remove them with Docker](external-apps.md#when-the-database-is-lost) yourself. The page is about the Docker host AspireUI runs on, not about other targets.
 
 How far this section holds: all of it was tested against a stand-in for Docker and has not been run against a Docker
 engine yet.
@@ -308,7 +309,7 @@ Each is a scheme, a name with a dot in it or an IPv4 address, and a port, which 
 lower case, without a path, a user or a wildcard. An entry of the seed with anything else is refused, and the server's log
 names the origin. That holds for a token that is there already too: nothing of the entry counts then, also not a new value.
 Behind an origin with `http`, or with an address, the gateway passes on whatever the app sends to that port, not only HTTP.
-When an origin is taken from a token, apps that run keep it until they are deployed or started again.
+An administrator can also change them on the page **External apps**. When an origin is taken from a token, apps that run keep it until they are deployed or started again.
 
 The gateway has one CPU, 64 MB of memory and 512 connections, both directions together.
 

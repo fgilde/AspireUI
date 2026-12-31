@@ -44,6 +44,7 @@ public class ExternalAppStore
         AddColumn("external_environments", "good", "TEXT");
         AddColumn("external_environments", "over_mb", "INTEGER");
         AddColumn("external_environments", "note", "TEXT");
+        AddColumn("external_environments", "used_kb", "INTEGER");
     }
 
     private void AddColumn(string table, string name, string type)
@@ -143,7 +144,7 @@ public class ExternalAppStore
         // ponytail: every token is read on each request, an index on a keyed hash if there are ever hundreds
         var hash = Encoding.ASCII.GetBytes(Hash(secret));
         var token = Query($"SELECT {TokenColumns},hash FROM external_tokens WHERE revoked_at IS NULL",
-                r => (Token: ReadToken(r), Hash: Encoding.ASCII.GetBytes(r.GetString(8))))
+                r => (Token: ReadToken(r), Hash: Encoding.ASCII.GetBytes(r.GetString(9))))
             .Where(t => CryptographicOperations.FixedTimeEquals(t.Hash, hash)).Select(t => t.Token).FirstOrDefault();
         // Every request an app gets passes here, so the time is good to the minute and not a write each.
         if (token is not null && (token.LastUsed is null
@@ -152,8 +153,9 @@ public class ExternalAppStore
         return token;
     }
 
-    public IReadOnlyList<ExternalToken> ListTokens() =>
-        Query($"SELECT {TokenColumns} FROM external_tokens WHERE revoked_at IS NULL ORDER BY created_at DESC", ReadToken);
+    /// <param name="revoked">The revoked ones too.</param>
+    public IReadOnlyList<ExternalToken> ListTokens(bool revoked = false) =>
+        Query($"SELECT {TokenColumns} FROM external_tokens WHERE revoked_at IS NULL OR $r ORDER BY created_at DESC", ReadToken, ("$r", revoked));
 
     /// <summary>Also a revoked one: its apps go on, and are cleaned up on its target.</summary>
     public ExternalToken? FindToken(string id) =>
@@ -197,6 +199,10 @@ public class ExternalAppStore
     /// <summary>The apps of all tokens: for the administrator and the server's own upkeep, never for a caller.</summary>
     public IReadOnlyList<ExternalApp> ListAllApps() =>
         Query($"SELECT {AppColumns} FROM external_apps ORDER BY name", ReadApp);
+
+    /// <summary>By our id: for the administrator, never for a caller.</summary>
+    public ExternalApp? FindApp(string id) =>
+        Query($"SELECT {AppColumns} FROM external_apps WHERE id=$i", ReadApp, ("$i", id)).FirstOrDefault();
 
     /// <summary>Creates or changes an app. Its token and the caller's id for it never change.</summary>
     public void SaveApp(ExternalApp app)
@@ -313,10 +319,11 @@ public class ExternalAppStore
             {
                 Spec = Kept(environment.Spec), Good = environment.Good is { } good ? good with { Spec = Kept(good.Spec) } : null,
             };
-            Execute($"INSERT OR REPLACE INTO external_environments ({EnvironmentColumns}) VALUES ($a,$n,$r,$s,$w,$p,$g,$d,$y,$c,$l,$o,$t)",
+            Execute($"INSERT OR REPLACE INTO external_environments ({EnvironmentColumns}) VALUES ($a,$n,$r,$s,$w,$p,$g,$d,$y,$c,$l,$o,$t,$u)",
                 ("$a", saved.AppId), ("$n", saved.Name), ("$r", saved.Revision), ("$s", saved.State), ("$w", saved.Reason),
                 ("$p", saved.HostPort), ("$g", saved.GatewayKeyRef), ("$d", ToJson(saved.Spec)), ("$y", saved.Wanted ? 1 : 0),
-                ("$c", saved.CheckedAt), ("$l", saved.Good is null ? null : ToJson(saved.Good)), ("$o", saved.OverMb), ("$t", saved.Note));
+                ("$c", saved.CheckedAt), ("$l", saved.Good is null ? null : ToJson(saved.Good)), ("$o", saved.OverMb), ("$t", saved.Note),
+                ("$u", saved.UsedKb));
             if (before is not null) Forget(References(before).Except(References(saved)));
             return saved;
         }
@@ -329,6 +336,10 @@ public class ExternalAppStore
     /// <summary>What is to be known of an environment and changes nothing; null when there is nothing.</summary>
     public void SetNote(string appId, string name, string? note) =>
         Execute("UPDATE external_environments SET note=$t WHERE app_id=$a AND name=$n", ("$a", appId), ("$n", name), ("$t", note));
+
+    /// <summary>What /data held when it was measured.</summary>
+    public void SetUsed(string appId, string name, long usedKb) =>
+        Execute("UPDATE external_environments SET used_kb=$u WHERE app_id=$a AND name=$n", ("$a", appId), ("$n", name), ("$u", usedKb));
 
     /// <param name="data">Its data went too. Otherwise the limit it was over stays known.</param>
     public void DeleteEnvironment(string appId, string name, bool data)
@@ -383,13 +394,13 @@ public class ExternalAppStore
 
     // ---- sqlite
 
-    private const string TokenColumns = "id,name,prefix,created_at,last_used,limits,private_origins,target_id";
+    private const string TokenColumns = "id,name,prefix,created_at,last_used,limits,private_origins,target_id,revoked_at";
     private const string AppColumns = "id,token_id,external_id,name,owner,labels,keep";
     private const string BuildColumns = "app_id,revision,state,log,image,error,created_at,finished_at";
-    private const string EnvironmentColumns = "app_id,name,revision,state,reason,host_port,gateway_key_ref,spec,wanted,checked_at,good,over_mb,note";
+    private const string EnvironmentColumns = "app_id,name,revision,state,reason,host_port,gateway_key_ref,spec,wanted,checked_at,good,over_mb,note,used_kb";
 
     private static ExternalToken ReadToken(SqliteDataReader r) => new(r.GetString(0), r.GetString(1), r.GetString(2),
-        r.GetString(3), Text(r, 4), FromJson<ExternalAppLimits>(r.GetString(5)), FromJson<List<string>>(r.GetString(6)), Text(r, 7));
+        r.GetString(3), Text(r, 4), FromJson<ExternalAppLimits>(r.GetString(5)), FromJson<List<string>>(r.GetString(6)), Text(r, 7), Text(r, 8));
 
     private static ExternalApp ReadApp(SqliteDataReader r) => new(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3),
         r.GetString(4), FromJson<Dictionary<string, string>>(r.GetString(5)), FromJson<List<string>>(r.GetString(6)));
@@ -399,7 +410,8 @@ public class ExternalAppStore
 
     private static ExternalEnvironment ReadEnvironment(SqliteDataReader r) => new(r.GetString(0), r.GetString(1), r.GetString(2),
         r.GetString(3), Text(r, 4), r.GetInt32(5), r.GetString(6), FromJson<ExternalDeploy>(r.GetString(7)), r.GetInt32(8) != 0, Text(r, 9),
-        Text(r, 10) is { } good ? FromJson<ExternalGood>(good) : null, r.IsDBNull(11) ? null : r.GetInt32(11), Text(r, 12));
+        Text(r, 10) is { } good ? FromJson<ExternalGood>(good) : null, r.IsDBNull(11) ? null : r.GetInt32(11), Text(r, 12),
+        r.IsDBNull(13) ? null : r.GetInt64(13));
 
     private static string? Text(SqliteDataReader r, int column) => r.IsDBNull(column) ? null : r.GetString(column);
     private static string ToJson<T>(T value) => JsonSerializer.Serialize(value, Json);

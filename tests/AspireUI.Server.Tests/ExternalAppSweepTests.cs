@@ -354,6 +354,7 @@ public class ExternalAppSweepTests
         Size(bench, app, new(true, $"{limit * 1024}\t/data"));
         await sweep.Measure();
         Assert.DoesNotContain(bench.Lines, l => l.Contains(" stop"));   // the limit itself is allowed
+        Assert.Equal(limit * 1024, Row(bench, app).UsedKb);
 
         Size(bench, app, new(true, $"{limit * 1024 + 1}\t/data"));
         var before = bench.Runs.Count;
@@ -367,6 +368,7 @@ public class ExternalAppSweepTests
         var reason = $"The app keeps more than {limit} MB in /data.";
         void IsStopped() => Assert.Equal(("stopped", reason, false, limit), Row(bench, app) is var row ? (row.State, row.Reason, row.Wanted, row.OverMb) : default);
         IsStopped();
+        Assert.Equal(limit * 1024 + 1, Row(bench, app).UsedKb);
 
         void Refused(Action what)
         {
@@ -512,7 +514,8 @@ public class ExternalAppSweepTests
         var app = bench.App();
         await bench.Deployed(app, 'a');
         bench.Store.SetNote(app.Id, "live", "The note.");
-        Assert.Equal("The note.", (await bench.Deployed(app, 'b')).Note);
+        bench.Store.SetUsed(app.Id, "live", 7);
+        Assert.Equal(("The note.", 7), await bench.Deployed(app, 'b') is var row ? (row.Note, row.UsedKb) : default);
     }
 
     // Its new limit may be a higher one, and what was measured was under the old one.

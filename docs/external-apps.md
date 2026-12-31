@@ -1,0 +1,194 @@
+# External apps
+
+An external app is a container that another application builds and runs on your Docker host, through AspireUI. You did
+not install it and you do not configure it. An application you trust with this got a **token** from you, sends its
+sources here, and AspireUI turns them into a container with tight limits.
+
+Who decides what:
+
+- **The application** decides what runs. It uploads, builds, deploys, starts and stops its own apps, and nobody else's.
+- **AspireUI** holds the limits: what an app may use, whom it may talk to, and what happens when it takes too much.
+- **You**, as an administrator, hand out the tokens, see every app, and can stop or remove any of them.
+
+External apps are not stacks. They do not show up on the overview or under **Hosting**, and there is no editor, terminal or
+file browser for them. The page for them is **External apps** in the account menu. It needs the role admin; no
+[permission](users-and-permissions.md) opens it.
+
+<div class="img-compare"><img src="screenshots/external-apps-github-dark.png" alt="The page External apps with a table of two tokens and a table of three apps: one running with a failed preview, one unhealthy, one stopped for its data limit" data-label="GitHub Dark"><img src="screenshots/external-apps-blazor.png" alt="The same page in the light theme Blazor" data-label="Blazor"></div>
+
+What the application sends and gets back is in [Seeding an install](seeding.md#external-apps), written for its author.
+
+## Before the first token: can the host do it?
+
+At the bottom of the page you pick a Docker host and press **Check**. AspireUI starts a few small containers there, in a network
+of their own, looks whether they really are cut off, and removes them. There are three answers:
+
+- **qualifies**: apps can be built and run there.
+- **does not qualify**, with the reason. Update what it names and check again.
+- **could not be checked to the end**: Docker did not answer, or something the check needs is missing. The reason says what.
+
+Without a yes nothing is built or started on that host. What it needs:
+
+| Needed | Why |
+| --- | --- |
+| Docker Engine 28 or newer | Isolated networks: a container in one cannot reach the Docker host through it. The check tries this and does not go by the version number |
+| Docker Compose 2.23.1 or newer | The configuration of the gateway is written into the compose file. Older versions cannot do that |
+| Docker Buildx | Builds the images |
+| User namespaces for users without root rights | The builder runs without root rights. On Ubuntu 24.04 or newer: `sysctl kernel.apparmor_restrict_unprivileged_userns=0` |
+
+The host has to be this machine, one over SSH or one over TCP. Kubernetes and cloud targets cannot run external apps.
+
+## Tokens
+
+**New token** asks for a name (the application it is for), the Docker host its apps run on, the limits and the private origins.
+Then it shows the token, **once**. AspireUI keeps only a hash of it, so copy it into the application's settings before you
+close the dialog. If it is lost, revoke it and make a new one. The new one does not get the apps of the old one.
+
+A token can also come from the [seed](seeding.md#external-apps). Then you know its value already, and changing the value there keeps
+the apps.
+
+### Limits
+
+Every limit but the number of apps counts for each single app, not for all of them together. 20 apps with 512 MB can ask for 10 GB.
+
+| Limit | Default | Holds for |
+| --- | --- | --- |
+| Apps | 20 | The token |
+| CPUs, memory, processes | 0.5, 512 MB, 128 | Each environment (`live` and `preview`) |
+| Data | 1024 MB | `/data` of each environment |
+| Upload, image, time | 50 MB, 1024 MB, 10 minutes | Each build |
+
+You can change them later. **Lower limits count from the next deploy or start** of an app, or from its next build; what runs now
+keeps what it has. The data limit is the exception. It is compared at every measurement, so when you lower it, an app that
+keeps more is stopped within about five minutes.
+
+### Private origins
+
+An app reaches nothing in your own network. If it has to, for example to talk to an API on your NAS, add the address to the token as a private
+origin, such as `http://192.168.1.5:8080`. An app of that token gets there only if its deploy asks for this address too. Take care with it:
+whatever listens at that address now has a stranger's code as a visitor. The [exact rules](seeding.md#what-an-app-may-reach) are with the
+description of the network. When you take an origin away, an app that runs keeps it until it is deployed or started again.
+
+### Revoking
+
+A revoked token locks the application out at once. **Its apps go on running**, but nobody reaches them through AspireUI any
+more, because every request to an app passes with that token. The token and its apps stay on the page, marked **Revoked**. You can stop and
+remove them there, and you are the only one who can. They cannot be started again. The token leaves the page with its last app.
+
+Revoking cannot be undone on the page. So if you only want an app to stop, stop the app.
+
+## What you can do to an app
+
+- **Logs**: the last 200 lines the app wrote.
+- **Stop**: the app stays stopped, also after a restart of AspireUI. The application can start or deploy it again, and it may do
+  that right away. If it must not, revoke its token first.
+- **Start**: as if the application had started it. An app that was stopped for its data is refused, with the reason.
+- **Remove**: takes the whole app away, `live` and `preview`, with its images and builds. The data stays unless you tick
+  **Delete its data too**, and then it is gone for good; AspireUI keeps no copy. Data that stayed is not picked up again, also
+  when the application deploys the same app once more. The dialog names the volumes, so you can fetch something out of them with Docker.
+
+The owner in the table is a text the application sent. AspireUI does not check it.
+
+## What a state means
+
+| State | Meaning |
+| --- | --- |
+| `deploying` | It is being started, or a new version is |
+| `running` | Its containers run and the app answers. With a reason beside it, the last deploy failed and the version before it serves |
+| `unhealthy` | It keeps restarting, a part of it is paused or missing, or it does not answer |
+| `stopped` | None of its containers runs |
+| `failed` | It did not come up. The reason has the end of its log |
+
+AspireUI looks every ten seconds. Two notes can appear beside a state:
+
+- **Not asked since …** means that the Docker host does not answer. The state is the last one seen. Nothing is stopped or
+  started on the strength of it. Look after the host.
+- **Its data could not be measured since …** is explained in the next section.
+
+## The data limit
+
+Docker has no limit for a volume, so AspireUI measures. Every five minutes it counts what each running app keeps in `/data`, and stops an app that is over
+its limit. The page then says `The app keeps more than 1024 MB in /data.` It does not run again until one of these happens:
+
+- You raise the data limit of the token, and the application deploys the app again and starts it. If it asks for a data limit of its
+  own, that has to be higher too.
+- The application removes the environment with its data and deploys it anew.
+
+Things to know about it:
+
+- An app that writes fast can fill the disk between two measurements. If that would hurt, give external apps a Docker host, or at least a disk, of their own.
+- The number is close to a lower bound, not exact. When files vanish during the count, the part that was counted still
+  stops an app that is over its limit. A file renamed into another folder meanwhile can be counted twice, so an
+  app that rewrites large files near its limit can be stopped slightly early.
+- After three measurements in a row that failed, the note **Its data could not be measured since …** appears. The app goes on, whatever it keeps.
+  Mostly this is harmless: an app below its limit that creates and deletes files all the time gets the note too. But an
+  app with so many files that counting takes over two minutes also looks like this. To find out, ask Docker yourself:
+  `docker system df --verbose` lists the size of each volume. If it is too much, stop the app.
+
+## How well an app is locked in
+
+Each environment is a container made from one fixed template. An upload cannot change it; a compose file in it is ignored.
+
+- It runs as an ordinary user (10001), without any capability and without a way to gain one.
+- Its file system is read-only. It can write to `/data` and to 64 MB of `/tmp` in memory.
+- It has the CPUs, memory and processes of its limits, and no swap.
+- It gets no Docker socket, no folder and no device of the host.
+- It is alone in an isolated network with a **gateway**, a small container that belongs to it. Other apps, the Docker host at its private
+  addresses and your network are out of reach.
+- The gateway lets out only encrypted connections to port 443 of the hosts the deploy named, and only when they lead to a public
+  address. The private origins above are the exception.
+- From outside, the gateway answers only requests with a key that AspireUI alone knows.
+
+And what this does **not** hold:
+
+- **The kernel is shared.** Containers are not virtual machines. Somebody with an exploit for the Linux kernel of your host gets
+  out. For code you do not trust, use a Docker host of its own, in a virtual machine for example. Or put a second kernel in between:
+  install [gVisor](https://gvisor.dev) on the Docker host and set `ASPIREUI_EXTERNAL_APPS_RUNTIME=runsc` for AspireUI. All external apps then run
+  with it, from their next deploy or start. **Check** tells you whether it works.
+- **The builder is held less tightly than the apps.** It has no root rights on the host, no Docker socket and no way out but a proxy to public
+  addresses. But BuildKit without root rights needs Docker's seccomp and AppArmor profiles switched off, so there is less
+  between a hostile `Dockerfile` and the kernel. gVisor does not cover it.
+- **The gateway reads the name of a host and nothing behind it.** Many sites share the servers of one provider (a CDN). An app that may
+  talk to one of them may be able to reach another one there. With Encrypted Client Hello the gateway sees only the outer name.
+- **A Docker host with a public address** can be reached at it like any other server, if a host the app named leads there.
+
+None of this has been verified on a Docker host as a whole yet. The code is tested against a stand-in for Docker, and
+only the isolated networks were tried on a real one. Until that has happened, run only code of people you trust.
+
+## After a restart of AspireUI
+
+The apps do not notice it; they are containers of their own. Afterwards AspireUI starts what should run and does not, one app after the
+other. It leaves alone what you or the application stopped, what was stopped for its data, and what is paused. A deploy that was cut off
+goes back to the version before it, if there was one, and the reason says so.
+
+## When the database is lost
+
+AspireUI knows its external apps from its database. Without it the containers go on, but AspireUI does not know them any more. It does
+not touch them, because they could belong to another AspireUI on the same host. The server's log names them, and **Storage** lists them
+under **Kept**. Restore the database from a backup if you have one.
+
+If you have none, the application has to deploy its apps again. They become new apps with empty data. You remove the old ones by hand, on
+the Docker host. First see what is there:
+
+```bash
+docker ps --all --filter label=aspireui.external --format '{{.Label "aspireui.external"}}  {{.Names}}  {{.Status}}'
+```
+
+The first column is the id of the app, 32 letters and digits. For each app that is to go:
+
+```bash
+ID=put_the_id_here
+docker rm --force $(docker ps --all --quiet --filter label=aspireui.external=$ID)
+docker network rm $(docker network ls --quiet --filter label=aspireui.external=$ID)
+docker image rm --force $(docker image ls --quiet --filter label=aspireui.external=$ID)
+docker volume rm --force ax${ID:0:12}-cache
+```
+
+Docker says that an argument is missing when there is nothing of a kind. The data is still there after this. Copy out
+what you need, then remove it for good:
+
+```bash
+docker volume rm ax${ID:0:12}-live_data ax${ID:0:12}-preview_data
+```
+
+Take the ids from the list and do not filter by the label alone: that would also hit the apps of another AspireUI, and the new ones.
