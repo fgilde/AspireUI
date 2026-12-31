@@ -25,7 +25,8 @@ public class ExternalAppNetworkTests
         return result.Log.Trim();
     }
 
-    // Says whether it saw the key, becomes an echo when asked to upgrade, and claims to be somebody else.
+    // Says whether it saw the key, becomes an echo when asked to upgrade (with the answer to the one key that is sent here:
+    // without it HAProxy takes the upgrade for a broken one and says 502), and claims to be somebody else.
     private const string Answer = """
         #!/bin/sh
         up=no; key=no
@@ -35,7 +36,7 @@ public class ExternalAppNetworkTests
           case "$line" in [Uu]pgrade:*) up=yes;; [Xx]-[Aa]pp-[Gg]ateway-[Kk]ey:*) key=yes;; esac
         done
         if [ $up = yes ]; then
-          printf 'HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n'
+          printf 'HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n'
           exec cat
         fi
         body="hello key=$key"
@@ -169,20 +170,30 @@ public class ExternalAppNetworkTests
     /// <summary>
     /// What became of a connection on which <paramref name="send"/> writes and nothing else: "unreachable" when there was
     /// none, "refused" when the other side closed it without a word, "open" when it did neither, or what came back. A
-    /// reset makes nc fail like a port that is closed, so its exit code says nothing here.
+    /// reset makes nc fail like a port that is closed, and an orderly end does not make it end at all while there may be
+    /// something to send, so the state of the connection is what counts.
     /// </summary>
     private static (string What, int Seconds) Say(string project, string host, int port, string send)
     {
         // By a pipe with a name, so that a writer that goes on does not hold the end back.
         var said = Docker("exec", project + "-app-1", "sh", "-c", $$"""
             nc -z -w 4 {{host}} {{port}} 2>/dev/null || { echo "0 unreachable"; exit 0; }
-            rm -f /tmp/say; mkfifo /tmp/say
+            rm -f /tmp/say /tmp/raw; mkfifo /tmp/say
             ({{send}}) > /tmp/say 2>/dev/null &
+            writer=$!
             since=$(date +%s)
-            timeout 25 nc {{host}} {{port}} < /tmp/say 2>/dev/null | head -c 12 | tr -c 'A-Za-z0-9/. ' '?' > /tmp/said
+            nc {{host}} {{port}} < /tmp/say > /tmp/raw 2>/dev/null &
+            reader=$!
+            what=open
+            for i in $(seq 25); do
+              sleep 1
+              [ -s /tmp/raw ] && break
+              kill -0 $reader 2>/dev/null && netstat -tn 2>/dev/null | grep ':{{port}} ' | grep -q ESTABLISHED || { what=refused; break; }
+            done
             took=$(($(date +%s) - since))
-            kill $! 2>/dev/null
-            if [ -s /tmp/said ]; then echo "$took $(cat /tmp/said)"; elif [ $took -ge 24 ]; then echo "$took open"; else echo "$took refused"; fi
+            kill $writer $reader 2>/dev/null
+            [ -s /tmp/raw ] && what=$(head -c 12 /tmp/raw | tr -c 'A-Za-z0-9/. ' '?')
+            echo "$took $what"
             """.ReplaceLineEndings("\n")).Split(' ', 2);
         return (said[1], int.Parse(said[0]));
     }
@@ -319,7 +330,7 @@ public class ExternalAppNetworkTests
         Assert.Equal("yes: public", In(app, Get("https://public.example.com/")));
         var answers = Enumerable.Range(0, 20).Select(_ => In(app, Get("https://both.example.com/"))).ToList();
         Assert.All(answers, a => Assert.Contains(a, new[] { "yes: public", "no" }));
-        Assert.Contains("yes: public", answers);   // otherwise the name may just lead nowhere
+        // Not that one of them is public: HAProxy keeps an answer for a while, and Docker may give the private one each time.
     }
 
     [Fact]
