@@ -9,14 +9,16 @@ public partial class ExternalAppService
 {
     private const string WentBack = "A restart of AspireUI cut the deployment off. The version before it was started again. Deploy again for the new one.";
 
-    internal static string OverReason(int limitMb) => $"The app keeps more than {limitMb} MB in /data.";
+    /// <param name="uncounted">Its files could not be counted. That stands for "too much", or it would be a way around the limit.</param>
+    internal static string OverReason(int limitMb, bool uncounted) =>
+        uncounted ? "Its /data holds too many files to be measured." : $"The app keeps more than {limitMb} MB in /data.";
 
     /// <summary>How much /data may hold, in MB. A row stored before a deploy was held to its token may ask for more.</summary>
     internal static int DataLimit(ExternalDeploy deploy, ExternalToken token) => Math.Min(deploy.DataMb ?? token.Limits.DataMb, token.Limits.DataMb);
 
     internal static bool IsOver(long usedKb, ExternalDeploy deploy, ExternalToken token) => usedKb > DataLimit(deploy, token) * 1024L;
 
-    private static ExternalAppRefused OverLimit(int limitMb) => new(StatusCodes.Status409Conflict, "external.data_limit", OverReason(limitMb));
+    private static ExternalAppRefused OverLimit(int limitMb, bool uncounted) => new(StatusCodes.Status409Conflict, "external.data_limit", OverReason(limitMb, uncounted));
 
     /// <summary>The compose project of an environment: the start of the names of its containers, networks and volume.</summary>
     internal string ProjectOf(string appId, string environment) => Project(Only(appId), environment);
@@ -64,7 +66,8 @@ public partial class ExternalAppService
     /// Stops an environment that keeps <paramref name="usedKb"/> in /data, if that is over the limit it has now. Null for
     /// one that was found over its limit before and still runs.
     /// </summary>
-    internal void StopOver(ExternalApp app, string environment, long? usedKb)
+    /// <param name="uncounted">The version and settings whose data could not be counted, for which it is stopped then.</param>
+    internal void StopOver(ExternalApp app, string environment, long? usedKb, ExternalDeploy? uncounted = null)
     {
         if (TargetOf(app) is not { } target) return;
         Work work;
@@ -74,9 +77,11 @@ public partial class ExternalAppService
         {
             if (_store.GetEnvironment(app.Id, environment) is not { } row || _store.FindToken(app.TokenId) is not { } token) return;
             var limit = DataLimit(row.Spec, token);
-            if (row.OverMb is null && !(usedKb is { } used && IsOver(used, row.Spec, token))) return;
-            var over = row.OverMb ?? limit;
-            row = _store.SaveEnvironment(row with { Wanted = false, OverMb = over, Reason = OverReason(over) });
+            // Not one that was deployed anew since.
+            var cannot = uncounted is not null && (row.Spec.Revision, row.Spec.DataMb) == (uncounted.Revision, uncounted.DataMb);
+            if (row.OverMb is null && !cannot && !(usedKb is { } used && IsOver(used, row.Spec, token))) return;
+            var (over, why) = row.OverMb is { } known ? (known, row.Uncounted) : (limit, cannot);
+            row = _store.SaveEnvironment(row with { Wanted = false, OverMb = over, Uncounted = why, Reason = OverReason(over, why) });
             var stopped = Compose(target, Project(app, environment), ExternalAppBuilder.CleanTime, default, "stop", "--timeout", "5");
             if (stopped.Ok) _store.SetState(app.Id, environment, "stopped", row.Reason, row.CheckedAt);
             _log($"external apps: {app.ExternalId} {environment}: {row.Reason}{(usedKb is { } kb ? $" At least {kb / 1024} MB were counted." : "")} " + (stopped.Ok ? "It was stopped." : $"It was not stopped: {stopped.Log}"));

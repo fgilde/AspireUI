@@ -121,8 +121,9 @@ public partial class ExternalAppService
         {
             var before = _store.GetEnvironment(app.Id, environment);
             // Its data is still there, also when the environment was removed without it.
-            if ((before is null ? _store.Removed(app.Id, environment)?.OverMb : before.OverMb) is { } over && DataLimit(deploy, token) <= over)
-                throw OverLimit(over);
+            var removed = before is null ? _store.Removed(app.Id, environment) : null;
+            if ((before?.OverMb ?? removed?.OverMb) is { } over && DataLimit(deploy, token) <= over)
+                throw OverLimit(over, (before?.Uncounted ?? removed?.Uncounted) == true);
             // Only a version that answered once is one to go back to. The row keeps it until another one has answered,
             // whatever ends this deploy.
             var previous = before switch
@@ -164,7 +165,7 @@ public partial class ExternalAppService
         {
             var row = _store.GetEnvironment(app.Id, environment) ?? throw Missing();
             if (how is not null && row is { Wanted: false } or { OverMb: not null }) { End(app, environment, work); return null; }
-            if (row.OverMb is { } over) throw OverLimit(over);
+            if (row.OverMb is { } over) throw OverLimit(over, row.Uncounted);
             var found = row;
             var wentBack = how is not null && row.Reason?.EndsWith(WentBack, StringComparison.Ordinal) == true;
             if (how is not null && row is { CheckedAt: null, Good: { } good, Revision: not "" })   // not when a version ran that nobody knows: it may be the new one
@@ -315,7 +316,7 @@ public partial class ExternalAppService
             row = _store.SaveEnvironment(row with { Wanted = false });
             var stopped = Compose(target, Project(app, environment), ExternalAppBuilder.CleanTime, default, "stop", "--timeout", "5");
             // Why it may not be started stays there to be read.
-            if (stopped.Ok) { _store.SetState(app.Id, environment, "stopped", row.OverMb is { } over ? OverReason(over) : reason, row.CheckedAt); return; }
+            if (stopped.Ok) { _store.SetState(app.Id, environment, "stopped", row.OverMb is { } over ? OverReason(over, row.Uncounted) : reason, row.CheckedAt); return; }
             _log($"external apps: {Project(app, environment)} was not stopped: {stopped.Log}");
             const string problem = "The Docker host did not stop the app. Try again later.";
             if (row.State == "deploying") _store.SetState(app.Id, environment, "failed", problem, row.CheckedAt);   // nobody deploys any more

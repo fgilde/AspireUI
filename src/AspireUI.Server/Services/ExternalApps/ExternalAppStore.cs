@@ -48,6 +48,8 @@ public class ExternalAppStore
         AddColumn("external_environments", "note", "TEXT");
         AddColumn("external_environments", "used_kb", "INTEGER");
         AddColumn("external_environments", "seen", "TEXT");
+        AddColumn("external_environments", "uncounted", "INTEGER NOT NULL DEFAULT 0");
+        AddColumn("external_removed", "uncounted", "INTEGER NOT NULL DEFAULT 0");
     }
 
     private void AddColumn(string table, string name, string type)
@@ -348,11 +350,11 @@ public class ExternalAppStore
             {
                 Spec = Kept(environment.Spec), Good = environment.Good is { } good ? good with { Spec = Kept(good.Spec) } : null,
             };
-            Execute($"INSERT OR REPLACE INTO external_environments ({EnvironmentColumns}) VALUES ($a,$n,$r,$s,$w,$p,$g,$d,$y,$c,$l,$o,$t,$u,$e)",
+            Execute($"INSERT OR REPLACE INTO external_environments ({EnvironmentColumns}) VALUES ($a,$n,$r,$s,$w,$p,$g,$d,$y,$c,$l,$o,$t,$u,$e,$z)",
                 ("$a", saved.AppId), ("$n", saved.Name), ("$r", saved.Revision), ("$s", saved.State), ("$w", saved.Reason),
                 ("$p", saved.HostPort), ("$g", saved.GatewayKeyRef), ("$d", ToJson(saved.Spec)), ("$y", saved.Wanted ? 1 : 0),
                 ("$c", saved.CheckedAt), ("$l", saved.Good is null ? null : ToJson(saved.Good)), ("$o", saved.OverMb), ("$t", saved.Note),
-                ("$u", saved.UsedKb), ("$e", saved.Seen));
+                ("$u", saved.UsedKb), ("$e", saved.Seen), ("$z", saved.Uncounted ? 1 : 0));
             if (before is not null) Forget(References(before).Except(References(saved)));
             return saved;
         }
@@ -379,9 +381,9 @@ public class ExternalAppStore
             // First, so that a server that ends in between still knows both. A row counts more than this.
             // ponytail: these stay for good, a few bytes each; drop those older than a year if they ever count
             Execute("""
-                INSERT OR REPLACE INTO external_removed (app_id,name,external_id,removed_at,over_mb)
-                SELECT id, $n, external_id, $t, $o FROM external_apps WHERE id=$a
-                """, ("$a", appId), ("$n", name), ("$t", Now()), ("$o", data ? null : before?.OverMb));
+                INSERT OR REPLACE INTO external_removed (app_id,name,external_id,removed_at,over_mb,uncounted)
+                SELECT id, $n, external_id, $t, $o, $z FROM external_apps WHERE id=$a
+                """, ("$a", appId), ("$n", name), ("$t", Now()), ("$o", data ? null : before?.OverMb), ("$z", before?.Uncounted == true ? 1 : 0));
             Execute("DELETE FROM external_environments WHERE app_id=$a AND name=$n", ("$a", appId), ("$n", name));
             if (before is not null) Forget(References(before));
         }
@@ -392,8 +394,8 @@ public class ExternalAppStore
     /// belong to another server, or to a database that is not this one any more.
     /// </summary>
     public ExternalRemoved? Removed(string appId, string name) =>
-        Query("SELECT external_id,removed_at,over_mb FROM external_removed WHERE app_id=$a AND name=$n",
-            r => new ExternalRemoved(r.GetString(0), DateTimeOffset.Parse(r.GetString(1), CultureInfo.InvariantCulture), r.IsDBNull(2) ? null : r.GetInt32(2)),
+        Query("SELECT external_id,removed_at,over_mb,uncounted FROM external_removed WHERE app_id=$a AND name=$n",
+            r => new ExternalRemoved(r.GetString(0), DateTimeOffset.Parse(r.GetString(1), CultureInfo.InvariantCulture), r.IsDBNull(2) ? null : r.GetInt32(2), r.GetInt32(3) != 0),
             ("$a", appId), ("$n", name)).FirstOrDefault();
 
     // ---- users and networks
@@ -434,7 +436,7 @@ public class ExternalAppStore
     private const string TokenColumns = "id,name,prefix,created_at,last_used,limits,private_origins,target_id,revoked_at";
     private const string AppColumns = "id,token_id,external_id,name,owner,labels,keep";
     private const string BuildColumns = "app_id,revision,state,log,image,error,created_at,finished_at";
-    private const string EnvironmentColumns = "app_id,name,revision,state,reason,host_port,gateway_key_ref,spec,wanted,checked_at,good,over_mb,note,used_kb,seen";
+    private const string EnvironmentColumns = "app_id,name,revision,state,reason,host_port,gateway_key_ref,spec,wanted,checked_at,good,over_mb,note,used_kb,seen,uncounted";
 
     private static ExternalToken ReadToken(SqliteDataReader r) => new(r.GetString(0), r.GetString(1), r.GetString(2),
         r.GetString(3), Text(r, 4), FromJson<ExternalAppLimits>(r.GetString(5)), FromJson<List<string>>(r.GetString(6)), Text(r, 7), Text(r, 8));
@@ -448,7 +450,7 @@ public class ExternalAppStore
     private static ExternalEnvironment ReadEnvironment(SqliteDataReader r) => new(r.GetString(0), r.GetString(1), r.GetString(2),
         r.GetString(3), Text(r, 4), r.GetInt32(5), r.GetString(6), FromJson<ExternalDeploy>(r.GetString(7)), r.GetInt32(8) != 0, Text(r, 9),
         Text(r, 10) is { } good ? FromJson<ExternalGood>(good) : null, r.IsDBNull(11) ? null : r.GetInt32(11), Text(r, 12),
-        r.IsDBNull(13) ? null : r.GetInt64(13), Text(r, 14));
+        r.IsDBNull(13) ? null : r.GetInt64(13), Text(r, 14), r.GetInt32(15) != 0);
 
     private static string? Text(SqliteDataReader r, int column) => r.IsDBNull(column) ? null : r.GetString(column);
     private static string ToJson<T>(T value) => JsonSerializer.Serialize(value, Json);

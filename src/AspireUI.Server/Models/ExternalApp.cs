@@ -25,7 +25,8 @@ public record ExternalBuildEntry(string AppId, string Revision, string State, st
 /// <summary>
 /// Name: live | preview. State: deploying | running | unhealthy | stopped | failed. <c>CheckedAt</c> is empty until
 /// <c>Spec</c> has answered once; until then <c>Good</c> is the last version that did, if there was one. <c>OverMb</c> is the
-/// limit its data was over when it was stopped for it; it is not started again under the same one. <c>Note</c> is
+/// limit its data was over when it was stopped for it; it is not started again under the same one. <c>Uncounted</c>: it was
+/// stopped because its files could not be counted, and <c>OverMb</c> is the limit it had. <c>Note</c> is
 /// something to know that changes nothing: that its data cannot be measured. <c>UsedKb</c> is what /data held at the last
 /// measurement that succeeded. <c>Reason</c> is what the last deploy, start or stop had to say and stays until the next one;
 /// <c>Seen</c> is what the last look at the Docker host found, and comes and goes. <c>Revision</c> is the version that runs,
@@ -33,10 +34,13 @@ public record ExternalBuildEntry(string AppId, string Revision, string State, st
 /// </summary>
 public record ExternalEnvironment(string AppId, string Name, string Revision, string State, string? Reason, int HostPort,
     string GatewayKeyRef, ExternalDeploy Spec, bool Wanted, string? CheckedAt, ExternalGood? Good = null, int? OverMb = null, string? Note = null,
-    long? UsedKb = null, string? Seen = null);
+    long? UsedKb = null, string? Seen = null, bool Uncounted = false);
 
-/// <summary>An environment that was removed on purpose, and when. <c>OverMb</c>: its data stayed, and is over this limit.</summary>
-public record ExternalRemoved(string ExternalId, DateTimeOffset At, int? OverMb);
+/// <summary>
+/// An environment that was removed on purpose, and when. <c>OverMb</c>: its data stayed, and is over this limit, or could not
+/// be counted.
+/// </summary>
+public record ExternalRemoved(string ExternalId, DateTimeOffset At, int? OverMb, bool Uncounted = false);
 
 /// <summary>A version that answered, and when.</summary>
 public record ExternalGood(ExternalDeploy Spec, string CheckedAt);

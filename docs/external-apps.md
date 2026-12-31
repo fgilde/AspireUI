@@ -138,10 +138,12 @@ Things to know about it:
 - The number is close to a lower bound, not exact. When files vanish during the count, the part that was counted still
   stops an app that is over its limit. A file renamed into another folder meanwhile can be counted twice, so an
   app that rewrites large files near its limit can be stopped slightly early.
-- After three measurements in a row that failed, the note **Its data could not be measured since …** appears. The app goes on, whatever it keeps.
-  Mostly this is harmless: an app below its limit that creates and deletes files all the time gets the note too. But an
-  app with so many files that counting takes over two minutes also looks like this. To find out, ask Docker yourself:
-  `docker system df --verbose` lists the size of each volume. If it is too much, stop the app.
+- An app can keep so many files, or folders so deep, that nobody can count them within two minutes and 64 MB of memory. After the third time in
+  a row it is stopped too, and the page says `Its /data holds too many files to be measured.` It comes back the same way as one that is over its limit.
+  Its measurement does not hold up those of the other apps by more than ten seconds.
+- After three measurements in a row that failed for another reason, the note **Its data could not be measured since …** appears, and the app goes on.
+  Mostly this is harmless: an app below its limit that creates and deletes files all the time gets the note, and so does every app on a
+  Docker host that is too busy to answer. To be sure, ask Docker yourself: `docker system df --verbose` lists the size of each volume.
 
 ## How well an app is locked in
 

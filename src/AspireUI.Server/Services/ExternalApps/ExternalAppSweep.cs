@@ -28,11 +28,27 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
     private readonly TimeSpan _every = every ?? TimeSpan.FromSeconds(10);
     private const int WideEvery = 30;   // looks: five minutes
     private static readonly TimeSpan LookTime = TimeSpan.FromSeconds(20);
-    private static readonly TimeSpan SizeTime = TimeSpan.FromMinutes(2);
-    /// <summary>A constant: the total, and a word on a line of its own when du did not end well.</summary>
-    private const string SizeScript = "du -sk /data 2>/dev/null || echo partial";
-    /// <summary>How many measurements in a row have to fail before somebody is told.</summary>
+    /// <summary>What an app can make the others wait, and what one that needs more gets beside them. In seconds.</summary>
+    private const int QuickSize = 10, SlowSize = 120;
+    /// <summary>How many measurements in a row have to fail before somebody is told, or before an app is stopped that nobody can measure.</summary>
     private const int UnmeasuredToTell = 3;
+
+    /// <summary>
+    /// The total, and a word on a line of its own when du did not end well: "unfinished" when what is in /data was too much
+    /// for it, in time, memory, or the length and depth of a path, and "partial" for anything else, mostly files that
+    /// vanished. The limits are inside the container, so that an end by them is an answer. du is the first to go when the
+    /// memory is used up, and not the shell that tells of it. The number of its end comes last, whatever names of files say before it.
+    /// </summary>
+    private static string SizeScript(int seconds) => $$"""
+        exec 3>&1 2>/dev/null
+        { ( echo 1000 >/proc/self/oom_score_adj; exec timeout -s KILL {{seconds}} du -sk /data ) 2>&1 >&3 3>&-; printf '\n=%s\n' $?; } | {
+          while IFS= read -r line; do case $line in
+            =*) end=${line#=};;
+            *"name too long"*|*"oo many open files"*|*"ut of memory"*) much=1;;
+          esac; done
+          if [ "$much" ] || [ "$end" = 124 ] || [ "$end" = 137 ] || [ "$end" = 143 ]; then echo unfinished; elif [ "$end" != 0 ]; then echo partial; fi
+        }
+        """.ReplaceLineEndings("\n");
     private static readonly TimeSpan AnswerTime = TimeSpan.FromSeconds(15);
     /// <summary>How often an app that is well is asked for its health.</summary>
     private static readonly TimeSpan AskAgain = TimeSpan.FromMinutes(1);
@@ -59,8 +75,11 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
     private readonly ConcurrentDictionary<string, DateTimeOffset> _asked = new();
     private readonly ConcurrentDictionary<string, byte> _told = new();
     private readonly ConcurrentDictionary<string, byte> _wide = new();
-    // Of one container: after a deploy, or a removal and a deploy, it counts from the start.
-    private readonly ConcurrentDictionary<string, (int Times, DateTimeOffset Since, string Container)> _unmeasured = new();
+    // Of one container: after a deploy, or a removal and a deploy, it counts from the start. "Unfinished" are those in a row
+    // that Docker did and that did not end because of what is in /data.
+    private readonly ConcurrentDictionary<string, (int Times, int Unfinished, DateTimeOffset Since, string Container)> _unmeasured = new();
+    // The containers whose data took longer than the quick measurement, until one of the slow ones comes to an end.
+    private readonly ConcurrentDictionary<string, string> _slow = new();
     // What was wanted when the server started and has not been seen running since. An error of the database is not kept: the
     // next look asks again.
     private readonly Lazy<ConcurrentDictionary<string, (int Failed, DateTimeOffset Next)>> _toStart = new(() => new(
@@ -106,7 +125,10 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
                             if (Seen(place) is not null && _wide.ContainsKey(place.Id)) Go("upkeep", place, async () =>
                             {
                                 _wide.TryRemove(place.Id, out _);
-                                await Measure(place);
+                                Measure(place, slowly: false);
+                                // One after the other, and nobody waits for them.
+                                // ponytail: with n of them on a host each has its turn every 2 n minutes at the latest; several at once if that is ever too rare
+                                if (!_slow.IsEmpty) Go("slow measurement", place, () => { Measure(place, slowly: true); return Task.CompletedTask; });
                                 await TidyUp(place);
                             });
                         });
@@ -129,7 +151,15 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
     public Task StartAgain() => Task.WhenAll(Places(false).Select(StartAgain));
 
     /// <summary>Measures every /data and stops what is over its limit.</summary>
-    public Task Measure() => Task.WhenAll(Places(false).Select(Measure));
+    public Task Measure()
+    {
+        foreach (var place in Places(false))
+        {
+            Measure(place, slowly: false);
+            Measure(place, slowly: true);
+        }
+        return Task.CompletedTask;
+    }
 
     /// <summary>Removes what environments that were removed, and probes that were cut off, left behind.</summary>
     public Task TidyUp() => Task.WhenAll(Places(true).Select(TidyUp));
@@ -192,7 +222,7 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
             : row with { State = state, Seen = seen, CheckedAt = answered && row.CheckedAt is not null ? now : row.CheckedAt };
         // Why it was stopped is not true any more of one that somebody started past this server.
         if (row is { State: "stopped", Wanted: false } && state != "stopped") after = after with { Reason = null };
-        if (row.OverMb is { } over) after = after with { Reason = ExternalAppService.OverReason(over) };
+        if (row.OverMb is { } over) after = after with { Reason = ExternalAppService.OverReason(over, row.Uncounted) };
         service.Saw(row, CutOff(row) ? WhichRuns(row, after, parts, answered, now) : after);
     }
 
@@ -291,56 +321,67 @@ public class ExternalAppSweep(ExternalAppStore store, ExternalAppService service
     // ---- the data limit
 
     // ponytail: a fast writer can pass the limit between two looks; project quotas of XFS when that happens
-    private Task Measure(Place place)
+    /// <param name="slowly">Those the quick measurement was too short for, and no others.</param>
+    private void Measure(Place place, bool slowly)
     {
         foreach (var app in place.Apps)
             foreach (var row in store.ListEnvironments(app.Id))
             {
-                if (place.Target is not { } target || Seen(place) is not { } seen || _stop.IsCancellationRequested) return Task.CompletedTask;
+                if (place.Target is not { } target || Seen(place) is not { } seen || _stop.IsCancellationRequested) return;
                 var parts = Of(seen, row);
                 if (row.State == "deploying" || !parts.Any(p => p.Alive)) continue;
-                if (row.OverMb is not null) { service.StopOver(app, row.Name, null); continue; }   // it could not be stopped before
+                if (row.OverMb is not null) { if (!slowly) service.StopOver(app, row.Name, null); continue; }   // it could not be stopped before
                 if (parts.FirstOrDefault(p => p.Service == "app") is not { } container) continue;
                 var key = "size " + Key(app.Id, row.Name);
-                if (_unmeasured.TryGetValue(key, out var known) && known.Container != container.CreatedAt)
+                if (_unmeasured.TryGetValue(key, out var known) && known.Container != container.CreatedAt) Forget();
+                if ((_slow.TryGetValue(key, out var slow) && slow == container.CreatedAt) != slowly) continue;
+                void Forget()
                 {
                     _told.TryRemove(key, out _);
                     _unmeasured.TryRemove(key, out _);
                 }
-                if (SizeKb(target, app, row, container.Name) is { } used)
+                var (kb, unfinished, partial) = SizeKb(target, app, row, container.Name, slowly ? SlowSize : QuickSize);
+                if (kb is { } used)
                 {
-                    _told.TryRemove(key, out _);
-                    _unmeasured.TryRemove(key, out _);
+                    Forget();
+                    _slow.TryRemove(key, out _);
                     if (row.Note is not null) store.SetNote(app.Id, row.Name, null);
                     store.SetUsed(app.Id, row.Name, used);
                     service.StopOver(app, row.Name, used);
                     continue;
                 }
-                if (_stop.IsCancellationRequested) return Task.CompletedTask;   // it was not the measurement that failed
-                var (times, since, _) = _unmeasured.AddOrUpdate(key, _ => (1, _time.GetUtcNow(), container.CreatedAt), (_, before) => before with { Times = before.Times + 1 });
+                if (_stop.IsCancellationRequested) return;   // it was not the measurement that failed
+                if (unfinished && !slowly) { _slow[key] = container.CreatedAt; continue; }
+                (int Times, int Unfinished, DateTimeOffset Since, string Container) none = (0, 0, _time.GetUtcNow(), container.CreatedAt);
+                var (times, inARow, since, _) = _unmeasured.AddOrUpdate(key, _ => Next(none), (_, before) => Next(before));
+                (int, int, DateTimeOffset, string) Next((int Times, int Unfinished, DateTimeOffset Since, string Container) before) =>
+                    (before.Times + 1, unfinished ? before.Unfinished + 1 : partial ? 0 : before.Unfinished, before.Since, before.Container);
+                if (inARow >= UnmeasuredToTell && unfinished) { service.StopOver(app, row.Name, null, uncounted: row.Spec); continue; }
                 if (times < UnmeasuredToTell) continue;
                 // One from before a restart of the server knows the earlier time.
                 if (row.Note is null) store.SetNote(app.Id, row.Name, $"Its data could not be measured since {Stamp(since)} UTC.");
                 Tell(key, $"external apps: the size of /data of {app.ExternalId} {row.Name} could not be measured {times} times in a row. Nothing is stopped for it.");
             }
-        return Task.CompletedTask;
     }
 
     // With the volumes of the app's container and not with the volume by its name: docker would make one that is not there.
     // As root without its rights but the one to read everything: the app decides what its files allow.
-    // Null when it could not be measured. Files that vanish while du counts make it fail, and an app can see to that. The
-    // total it prints then is still a lower bound: over the limit it counts, below it says nothing.
-    private long? SizeKb(DeployTarget target, ExternalApp app, ExternalEnvironment row, string container)
+    // No number when it could not be measured. Files that vanish while du counts make it fail, and an app can see to that. The
+    // total it prints then is still a lower bound: over the limit it counts, below it says nothing. All three empty: the host
+    // did not answer, which says nothing about the app.
+    private (long? Kb, bool Unfinished, bool Partial) SizeKb(DeployTarget target, ExternalApp app, ExternalEnvironment row, string container, int seconds)
     {
         var name = service.ProjectOf(app.Id, row.Name) + "-size";
-        if (!Ask(target, LookTime, "rm", "--force", name).Ok) return null;
-        var said = Ask(target, SizeTime, "run", "--rm", "--name", name, "--label", $"{ExternalAppBuilder.Label}={app.Id}", "--network", "none", "--read-only",
+        if (!Ask(target, LookTime, "rm", "--force", name).Ok) return default;
+        var said = Ask(target, LookTime + TimeSpan.FromSeconds(seconds), "run", "--rm", "--name", name, "--label", $"{ExternalAppBuilder.Label}={app.Id}", "--network", "none", "--read-only",
             "--cap-drop", "ALL", "--cap-add", "DAC_READ_SEARCH", "--security-opt", "no-new-privileges", "--memory", "64m",
-            "--volumes-from", container + ":ro", HostCapabilities.ProbeImage, "sh", "-c", SizeScript);
+            "--volumes-from", container + ":ro", HostCapabilities.ProbeImage, "sh", "-c", SizeScript(seconds));
         if (!said.Ok) Ask(target, LookTime, "rm", "--force", name);   // the end of the client does not end the container
-        if (!said.Ok || Regex.Match(said.Log, @"\A([0-9]+)[ \t]+/data(\r?\npartial)?\s*\z") is not { Success: true } size
-            || !long.TryParse(size.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var kb)) return null;
-        return !size.Groups[2].Success || store.FindToken(app.TokenId) is { } token && ExternalAppService.IsOver(kb, row.Spec, token) ? kb : null;
+        if (!said.Ok || Regex.Match(said.Log, @"\A\s*(?:([0-9]+)[ \t]+/data)?\s*(partial|unfinished)?\s*\z") is not { Success: true } size) return default;
+        var word = size.Groups[2].Value;
+        if (long.TryParse(size.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var kb)
+            && (word == "" || store.FindToken(app.TokenId) is { } token && ExternalAppService.IsOver(kb, row.Spec, token))) return (kb, false, false);
+        return (null, word == "unfinished", word == "partial");
     }
 
     // ---- leftovers

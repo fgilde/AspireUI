@@ -255,11 +255,15 @@ revision. It runs again after
 This is a look every five minutes and not a quota of the disk: an app that writes fast can pass the limit in between, and
 fill the disk of the Docker host. When files vanish while they are counted, what was counted still stops an app that is over
 its limit. The total is close to a lower bound and not exact: a file that is renamed into another folder during the count
-can be counted twice, so an app that rewrites large files near its limit can be stopped slightly early. When a size cannot
-be measured, the app goes on. That happens for example when `/data` holds so many files that counting them takes more than
-two minutes: such an app is not stopped, however much it keeps. After three such measurements in a row the `note` of the
-environment says `Its data could not be measured since …`. A harmless app below its limit that creates and deletes files all
-the time gets the note too, so it is no alarm. The storage page shows it too, and the server's log has a line about it. The
+can be counted twice, so an app that rewrites large files near its limit can be stopped slightly early.
+
+`/data` also has to be small enough to be counted: when it holds so many files, or folders so deep, that counting does not come to an
+end within two minutes and 64 MB of memory, three times in a row, the app is stopped with the `reason` `Its /data holds too many files to be measured.`
+Everything above about an app over its limit holds for it as well, the code `external.data_limit` included.
+
+When a size cannot be measured for another reason, such as a Docker host that does not answer or files that vanish all the time, the app goes on. After
+three such measurements in a row the `note` of the environment says `Its data could not be measured since …`. A harmless app
+below its limit gets the note too, so it is no alarm. The storage page shows it too, and the server's log has a line about it. The
 note goes with the next measurement that succeeds. For apps you do not trust, use a Docker host of its own.
 
 ##### After a restart of AspireUI
