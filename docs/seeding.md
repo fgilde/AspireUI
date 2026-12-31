@@ -127,6 +127,10 @@ that is there, and a failed one is built anew. A build is `queued`, `running`, `
 runs at a time on the whole install, the others wait in order. A restart of AspireUI fails the running and
 the waiting ones, and they have to be sent again.
 
+When somebody has removed the image from the Docker host, the next deploy or start finds out: it ends with the reason
+`The image is gone from the Docker host. Build it again.`, the build is `failed` from then on, and you send the same revision
+once more.
+
 | Limit | Value |
 | --- | --- |
 | Archive, packed and unpacked | `contextMb` of the token (50), 10,000 entries. No links, no `.git` folder, no names that leave the archive or are reserved on some system |

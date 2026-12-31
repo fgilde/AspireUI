@@ -27,6 +27,7 @@ public partial class ExternalAppService
     public const string NoTarget = "AspireUI does not know the Docker host of this app any more, so nothing can be removed there. "
         + "An administrator of AspireUI can remove its records.";
     public const int MostLogLines = 2000;
+    private const string NoImage = "The image is gone from the Docker host. Build it again.";
 
     private const int MaxVariables = 100;
     private const int MaxValue = 16 * 1024;
@@ -235,13 +236,24 @@ public partial class ExternalAppService
                 made = Compose(target, project, UpTime, stop, ["--file", ComposeFile(app, row.Name), "up", "--detach", .. recreate, "--no-build", "--quiet-pull"]);
             if (made.Ok) return null;
             _log($"external apps: {project} was not started: {Without(values.Values.Append(key), made.Log)}");
-            if (stop.IsCancellationRequested || tries == MostTries) return failed;
+            if (stop.IsCancellationRequested) return failed;
+            if (ImageIsGone(target, app, row.Spec.Revision, stop)) return NoImage;
             // Something else on that host has it, which began while the app was stopped.
-            if (!PortIsTaken(made.Log)) return failed;
+            if (tries == MostTries || !PortIsTaken(made.Log)) return failed;
             taken.Add(row.HostPort);
             try { row = WithAnotherPort(target, row, taken); }
             catch (ExternalAppRefused e) { return e.Message; }
         }
+    }
+
+    // Somebody cleaned up on that host. Only its own word counts: then the build has to be made again, and it may be.
+    private bool ImageIsGone(DeployTarget target, ExternalApp app, string revision, CancellationToken stop)
+    {
+        if (_store.GetBuild(app.Id, revision) is not { State: "succeeded", Image: { } image }) return false;
+        var asked = Run(target, ExternalAppBuilder.CleanTime, stop, "image", "inspect", "--format", "{{.Id}}", image);
+        if (asked.Ok || !asked.Log.Contains("No such image", StringComparison.OrdinalIgnoreCase)) return false;
+        _store.FailBuild(app.Id, revision, NoImage);
+        return true;
     }
 
     private static bool PortIsTaken(string log) => new[] { "port is already allocated", "address already in use", "Ports are not available" }
@@ -545,8 +557,9 @@ public partial class ExternalAppService
 
     private void RequireImage(ExternalApp app, string revision)
     {
-        if (_store.GetBuild(app.Id, revision) is not { State: "succeeded", Image: not null })
-            throw Invalid("This revision has no build that succeeded. Build it first.");
+        var build = _store.GetBuild(app.Id, revision);
+        if (build is not { State: "succeeded", Image: not null })
+            throw Invalid(build?.Error == NoImage ? NoImage : "This revision has no build that succeeded. Build it first.");
     }
 
     private static ExternalAppRefused Invalid(string message) => new(StatusCodes.Status422UnprocessableEntity, "external.invalid", message);

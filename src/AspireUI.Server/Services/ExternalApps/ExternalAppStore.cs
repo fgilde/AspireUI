@@ -282,6 +282,11 @@ public class ExternalAppStore
             ("$e", build.Error), ("$c", build.CreatedAt), ("$f", build.FinishedAt)) > 0;
     }
 
+    /// <summary>For a build that succeeded and is of no use any more.</summary>
+    public void FailBuild(string appId, string revision, string error) =>
+        Execute("UPDATE external_builds SET state='failed', error=$e WHERE app_id=$a AND revision=$r AND state='succeeded'",
+            ("$a", appId), ("$r", revision), ("$e", error));
+
     public void DeleteBuild(string appId, string revision) =>
         Execute("DELETE FROM external_builds WHERE app_id=$a AND revision=$r", ("$a", appId), ("$r", revision));
 
